@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: an owner's own shared library is served through the private endpoint's zone list (the
+  shared endpoint only lists libraries you were invited to), so a `SharedSync` zone found there
+  was classified as private and `--prune-orphans` was skipped for it; it is now classified as a
+  shared library regardless of which endpoint served it
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only

@@ -196,6 +196,21 @@ class Issue1361MovedPrimaryZoneTest(TestCase):
         # only the zone list, no second indexing state check of the same zone
         self.assertEqual(len(icloud.urls), queries_before + 1)
 
+    def test_owner_shared_library_served_via_private_endpoint_is_shared(self) -> None:
+        """An owner's own shared library is served through the private endpoint's zone list
+        (the shared endpoint only lists libraries you were invited to), so a SharedSync zone
+        found there must still be classified as a shared library."""
+        icloud = FakeICloud(
+            ["PrimarySync", "SharedSync-1234"],
+            [{"zoneID": zone("PrimarySync")}, {"zoneID": zone("SharedSync-1234")}],
+        )
+        photos = icloud.photos()
+
+        private = photos.private_libraries
+
+        self.assertIs(private["PrimarySync"], photos)
+        self.assertEqual(private["SharedSync-1234"].library_type, "shared")
+
     def test_primary_sync_is_listed_as_the_primary_library(self) -> None:
         """zones/list gives PrimarySync with more fields than the default zone ID: the indexing
         check must not run a second time for it (twice the retries on a slow check)"""

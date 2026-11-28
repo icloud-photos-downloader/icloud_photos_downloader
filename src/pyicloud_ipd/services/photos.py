@@ -680,12 +680,18 @@ class PhotosService(PhotoLibrary):
                     # the primary library is this object; don't check its indexing state again
                     libraries[zone_id["zoneName"]] = self
                     continue
+                # An owner's own shared library is served through the private endpoint's
+                # zone list (the shared endpoint only lists libraries you were invited to),
+                # so a SharedSync zone found here is still a shared library.
+                effective_type = (
+                    "shared" if zone_id["zoneName"].startswith("SharedSync") else library_type
+                )
                 libraries[zone_id["zoneName"]] = PhotoLibrary(
                     service_endpoint,
                     self.params,
                     self.session,
                     zone_id=zone_id,
-                    library_type=library_type,
+                    library_type=effective_type,
                     ignore_indexing_state=self.ignore_indexing_state,
                 )
         except Exception as e:
