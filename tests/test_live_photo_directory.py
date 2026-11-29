@@ -65,7 +65,7 @@ class LivePhotoDirectoryTestCase(TestCase):
             ["2020/11/04/IMG_0512_HEVC.MOV", "2020/11/04/IMG_0514_HEVC.MOV"], files_in(live_dir)
         )
 
-    def test_auto_delete_finds_live_photo_videos_in_their_directory(self) -> None:
+    def test_filtered_auto_delete_keeps_live_photo_videos_in_their_directory(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
         cookie_dir = os.path.join(base_dir, "cookie")
         data_dir = os.path.join(base_dir, "data")
@@ -105,12 +105,12 @@ class LivePhotoDirectoryTestCase(TestCase):
         )
 
         self.assertEqual(0, result.exit_code)
-        self.assertIn(
-            f"Deleted {os.path.join(live_dir, os.path.normpath('2018/07/12/IMG_7190.MOV'))}",
-            result.output,
+        self.assertIn("Skipping auto-delete: a complete unfiltered", result.output)
+        self.assertEqual(
+            ["2018/07/12/IMG_7190.MOV", "2018/07/30/IMG_7407.MOV"],
+            files_in(live_dir),
         )
-        self.assertEqual(["2018/07/30/IMG_7407.MOV"], files_in(live_dir))
-        self.assertEqual(["2018/07/30/IMG_7407.JPG"], files_in(data_dir))
+        self.assertEqual(["2018/07/12/IMG_7190.JPG", "2018/07/30/IMG_7407.JPG"], files_in(data_dir))
 
     def test_combinations_that_cannot_work_are_rejected(self) -> None:
         for extra in (["--skip-live-photos"], ["--prune-orphans"]):

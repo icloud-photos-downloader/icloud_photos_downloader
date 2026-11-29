@@ -9,7 +9,7 @@ Added `--delete-after-download` parameter
 | Mode | Option | What is deleted | Where | When |
 |------|--------|-----------------|-------|------|
 | Copy | (default) | Nothing | - | - |
-| Sync | [`--auto-delete`](auto-delete-parameter) | Local files of assets that are in iCloud's "Recently Deleted" album | Local | After the download pass |
+| Sync | [`--auto-delete`](auto-delete-parameter) | Unchanged, tracked files of assets absent from two complete scans and in iCloud's "Recently Deleted" album | Local | After a complete, unfiltered scan |
 | Move | [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) | Assets that are present locally and at least X days old | iCloud (moved to "Recently Deleted") | During the download pass, asset by asset |
 
 Sync and Move can't be combined: Sync would delete the local copies of the assets Move moves to "Recently Deleted".
@@ -28,16 +28,38 @@ icloudpd --directory /data/photos --username my@email.address
 (sync-mode)=
 ## Sync
 
-Download assets from iCloud that are not in local storage (same as Copy). In addition, delete local files of assets that were deleted in iCloud.
+Download missing assets as in Copy mode. With [`--auto-delete`](auto-delete-parameter),
+icloudpd tracks the exact downloaded paths by iCloud asset ID in
+`.icloudpd-autodelete.json` in the download directory.
 
-This mode is selected with the [`--auto-delete`](auto-delete-parameter) parameter.
+A local file is eligible only when its ID is absent from two consecutive complete
+active-library scans and is still in "Recently Deleted" in the selected iCloud
+library. Locally modified files and files shared by several asset IDs are kept.
+The scan includes hidden assets and retains originals they still reference.
 
-- When a photo is deleted in iCloud, Apple moves it to the "Recently Deleted" album. After the download pass, icloudpd goes through that album and deletes the matching local files.
-- This only works while the asset is still in "Recently Deleted". Apple keeps assets there for about 30 days, or until the album is emptied. Once it is gone from there, icloudpd no longer knows about it and the local files stay.
-- The whole "Recently Deleted" album of the selected [`--library`](library-parameter) is checked. [`--album`](album-parameter), [`--recent`](recent-parameter), [`--until-found`](until-found-parameter), [`--skip-videos`](skip-videos-parameter), [`--skip-photos`](skip-photos-parameter) and the `--skip-created-*` filters don't limit it.
-- Local files are found by the name and folder icloudpd would download them to, so keep [`--folder-structure`](folder-structure-parameter) and the naming options the same as when you downloaded. Files you renamed or moved are not found.
-- Matching `.xmp` sidecar files (see [`--xmp-sidecar`](xmp-sidecar-parameter)) are deleted as well.
-- With [`--dry-run`](dry-run-parameter), the files that would be deleted are only logged.
+**After upgrading**, the first complete run records a baseline and deletes
+nothing. It reads and hashes the existing mirror files matched to active assets,
+including large videos. Allow extra time for this run. Files belonging to assets
+already deleted from iCloud before the baseline stay on disk if a local copy exists.
+The upgrade cannot restore a local file deleted by an earlier version.
+
+Runs using [`--recent`](recent-parameter), [`--until-found`](until-found-parameter),
+[`--album`](album-parameter), the date filters, `--skip-photos`, `--skip-videos`,
+`--skip-screenshots` or `--exclude-filename` keep downloading and skip cleanup
+with a warning. Remove the filter from a scheduled Sync run to resume cleanup.
+Filtered or incomplete scans leave the deletion history unchanged.
+With [`--dry-run`](dry-run-parameter), eligible deletions are only logged.
+
+The baseline belongs to one account, iCloud library, time zone and output
+configuration. Changing a size or a Live Photo, screenshot or video destination
+disables cleanup until you stop icloudpd and move `.icloudpd-autodelete.json`
+out of the main download directory. The next complete run records a new baseline.
+
+Give each configuration its own directories, including all alternate destinations.
+A multi-user command with Sync rejects shared or nested destinations before downloading.
+Keep separate commands on disjoint directory trees too. Their manifests cannot
+see one another's file ownership. If another Sync run already holds a destination
+lock, the affected run exits with code 1 before downloading for that configuration.
 
 ```sh
 icloudpd --directory /data/photos --username my@email.address --auto-delete

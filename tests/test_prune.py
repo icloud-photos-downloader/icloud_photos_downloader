@@ -11,7 +11,9 @@ from unittest import mock
 
 import pytest
 
+from icloudpd.autodelete_manifest import AutoDeleteManifest
 from icloudpd.base import (
+    Downloader,
     DownloadResult,
     core_single_run,
     download_builder,
@@ -471,7 +473,7 @@ def test_cli_rejects_overlapping_destinations(directory: str) -> None:
 def run_shared_download(
     tmp_path: Path,
     current: mock.MagicMock,
-    downloader: Callable[[PyiCloudService, Counter, PhotoAsset], DownloadResult],
+    downloader: Downloader,
     extra: list[str] | None = None,
     exchange: StatusExchange | None = None,
     in_private: bool = False,
@@ -509,8 +511,14 @@ def run_shared_download(
 
 def downloader_for(
     tmp_path: Path,
-) -> Callable[[PyiCloudService, Counter, PhotoAsset], DownloadResult]:
-    def download(_icloud: PyiCloudService, _counter: Counter, item: PhotoAsset) -> DownloadResult:
+) -> Downloader:
+    def download(
+        _icloud: PyiCloudService,
+        _counter: Counter,
+        item: PhotoAsset,
+        *,
+        auto_delete_manifest: AutoDeleteManifest | None = None,
+    ) -> DownloadResult:
         target = tmp_path / f"{item.id}.JPG"
         if target.exists():
             return DownloadResult(False, True)
