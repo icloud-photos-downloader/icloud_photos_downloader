@@ -320,6 +320,7 @@ class PhotoLibrary:
         library_type: str,
         ignore_indexing_state: bool = False,
         endpoint_type: str | None = None,
+        check_indexing_state: bool = True,
     ):
         self.service_endpoint = service_endpoint
         self.params = params
@@ -338,6 +339,15 @@ class PhotoLibrary:
         # CPLContainerRelation* index (#1361); the end of the run then says that the check keeps
         # failing and the option is needed on every run, rather than "may be incomplete"
         self.indexing_check_failed_on_missing_index = False
+        self._indexing_checked = False
+
+        if check_indexing_state:
+            self.ensure_indexing_checked()
+
+    def ensure_indexing_checked(self) -> None:
+        """Verify CheckIndexingState for this library once, raising if still indexing."""
+        if self._indexing_checked:
+            return
 
         url = f"{self.service_endpoint}/records/query?{urlencode(self.params)}"
         json_data = json.dumps(
@@ -357,6 +367,7 @@ class PhotoLibrary:
             record = response["records"][0]
             indexing_state = record["fields"]["state"]["value"]
             if indexing_state == "FINISHED":
+                self._indexing_checked = True
                 break
             running = is_running_indexing_state(record)
             if not running:
@@ -399,10 +410,15 @@ class PhotoLibrary:
                     )
                     self.indexing_check_failed_on_missing_index = True
                 self.indexing_state_ignored = True
+                self._indexing_checked = True
             else:
-                raise PyiCloudServiceNotActivatedException(
-                    ("Apple iCloud Photo Library has not finished indexing yet"), None
+                zone_name = self.zone_id.get("zoneName")
+                message = (
+                    f"Apple iCloud Photo Library ({zone_name}) has not finished indexing yet"
+                    if zone_name
+                    else "Apple iCloud Photo Library has not finished indexing yet"
                 )
+                raise PyiCloudServiceNotActivatedException(message, None)
 
     @property
     def albums(self) -> Dict[str, "PhotoAlbum"]:
@@ -561,6 +577,7 @@ class PhotosService(PhotoLibrary):
         session: PyiCloudSession,
         params: Dict[str, Any],
         ignore_indexing_state: bool = False,
+        check_indexing_state: bool = True,
     ):
         self.session = session
         self.params = dict(params)
@@ -568,21 +585,32 @@ class PhotosService(PhotoLibrary):
 
         self._private_libraries: Dict[str, PhotoLibrary] | None = None
         self._shared_libraries: Dict[str, PhotoLibrary] | None = None
+        self._eager_indexing = check_indexing_state
+        self._primary_ready = False
 
         self.params.update({"remapEnums": True, "getCurrentSyncToken": True})
 
         # Initialize as primary library
         service_endpoint = self.get_service_endpoint("private")
         zone_id: Dict[str, Any] = {"zoneName": "PrimarySync"}
+        super().__init__(
+            service_endpoint,
+            self.params,
+            self.session,
+            zone_id,
+            "private",
+            ignore_indexing_state=ignore_indexing_state,
+            check_indexing_state=False,
+        )
+        if check_indexing_state:
+            self.ensure_primary_ready()
+
+    def ensure_primary_ready(self) -> None:
+        """Verify the primary library indexing state, resolving moved zones if needed."""
+        if self._primary_ready:
+            return
         try:
-            super().__init__(
-                service_endpoint,
-                self.params,
-                self.session,
-                zone_id,
-                "private",
-                ignore_indexing_state=ignore_indexing_state,
-            )
+            self.ensure_indexing_checked()
         except PyiCloudServiceNotActivatedException as error:
             # On some accounts Apple moved the library to another zone, such as PrimarySync1,
             # and PrimarySync no longer exists (#1361). Also list the zones (debug) when
@@ -603,14 +631,12 @@ class PhotosService(PhotoLibrary):
                 "in zone %s, not PrimarySync",
                 moved["zoneName"],
             )
-            super().__init__(
-                service_endpoint,
-                self.params,
-                self.session,
-                moved,
-                "private",
-                ignore_indexing_state=ignore_indexing_state,
-            )
+            self.zone_id = moved
+            self._indexing_checked = False
+            self.indexing_state_ignored = False
+            self.indexing_check_failed_on_missing_index = False
+            self.ensure_indexing_checked()
+        self._primary_ready = True
 
         # TODO: Does syncToken ever change?
         # self.params.update({
@@ -703,6 +729,7 @@ class PhotosService(PhotoLibrary):
                     library_type=effective_type,
                     endpoint_type=library_type,
                     ignore_indexing_state=self.ignore_indexing_state,
+                    check_indexing_state=self._eager_indexing,
                 )
         except Exception as e:
             logger.error(f"library exception: {str(e)}")

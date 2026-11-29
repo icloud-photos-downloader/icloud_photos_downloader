@@ -1089,6 +1089,19 @@ class PyiCloudService:
             raise PyiCloudServiceNotActivatedException("Webservice not available", ws_key)
         return typing.cast(str, self._webservices[ws_key]["url"])
 
+    def photos_service(self, *, check_indexing_state: bool = True) -> PhotosService:
+        """Gets the 'Photo' service, optionally deferring indexing checks until library selection."""
+        if not self._photos:
+            service_root = self._get_webservice_url("ckdatabasews")
+            self._photos = PhotosService(
+                service_root,
+                self.session,
+                self.params,
+                ignore_indexing_state=self.ignore_indexing_state,
+                check_indexing_state=check_indexing_state,
+            )
+        return self._photos
+
     @property
     def photos(self) -> PhotosService:
         """Gets the 'Photo' service."""
