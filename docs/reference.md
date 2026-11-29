@@ -93,8 +93,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Moves unchanged, tracked local downloads out of the active mirror when their photos disappear from
     the selected shared library, including photos moved to a participant's
-    personal library without entering Recently Deleted. This is separate from
-    `--auto-delete`, whose behavior is unchanged.
+    personal library without entering Recently Deleted. Sync mode with
+    `--auto-delete` requires confirmation in Recently Deleted.
 
     ```{versionadded} 1.33.0
     ```
@@ -366,7 +366,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter), so with the default structure the video of
     a Live Photo taken on 4 November 2020 goes to `X/2020/11/04/`.
-    [`--auto-delete`](auto-delete-parameter) also looks for those videos there.
+    [`--auto-delete`](auto-delete-parameter) tracks those videos there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Videos downloaded before the option was set stay next to the photos: they are not moved,
     and `--auto-delete` doesn't remove them.
 
@@ -382,7 +384,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Downloads screenshots to directory X instead of [`--directory`](directory-parameter).
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter).
-    [`--auto-delete`](auto-delete-parameter) also looks for screenshots there.
+    [`--auto-delete`](auto-delete-parameter) tracks screenshots there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Screenshots downloaded before the option was set stay in [`--directory`](directory-parameter):
     they are not moved, and `--auto-delete` doesn't remove them. Setting this on an existing library
     causes all screenshots to be re-downloaded into X.
@@ -403,7 +407,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Downloads standalone videos to directory X instead of [`--directory`](directory-parameter).
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter).
-    [`--auto-delete`](auto-delete-parameter) also looks for videos there.
+    [`--auto-delete`](auto-delete-parameter) tracks videos there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Videos downloaded before the option was set stay in [`--directory`](directory-parameter):
     they are not moved, and `--auto-delete` doesn't remove them. Setting this on an existing library
     causes all videos to be re-downloaded into X.
@@ -593,8 +599,66 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 (auto-delete-parameter)=
 `--auto-delete`
-    
-:   If specified, assets deleted in iCloud (actually moved to the Recently Deleted album) will also be deleted locally.
+
+:   If specified, unchanged tracked files for assets deleted in iCloud (actually moved
+    to the Recently Deleted album) can also be deleted locally. Auto-delete requires complete, unfiltered
+    active-library scans. A local file becomes eligible only after its stable iCloud
+    asset ID is absent from two consecutive complete scans and is present in Recently
+    Deleted. The first run only initializes the safety manifest.
+
+    With `--recent`, `--until-found`, `--album`, `--skip-created-before`,
+    `--skip-created-after`, `--skip-photos`, `--skip-videos`, `--skip-screenshots`
+    or `--exclude-filename`, downloads continue with a warning and auto-delete is
+    skipped. Filtered, print-only, cancelled, empty or incomplete scans do not
+    advance the manifest's complete-scan history or delete files. An asset whose
+    download fails or whose requested size is unavailable still counts as active
+    when iCloud lists it. A fresh inventory includes hidden photos and retains
+    originals still referenced by another asset.
+
+    Tracking is stored in `.icloudpd-autodelete.json` in the download directory,
+    alongside the independent `.icloudpd-prune.json` snapshot. Both use the same
+    `scope` (account, domain, library, time zone and output settings) and `files`
+    format: asset ID → path → size and SHA-256. Paths under the main destination
+    are relative. Sync can also track files in explicitly configured external
+    Live Photo, screenshot or video directories. The auto-delete manifest
+    stores complete-scan history for the two-scan rule.
+    The manifests remain separate because auto-delete requires Recently Deleted,
+    whereas orphan pruning handles assets disappearing from a shared library.
+
+    Use a dedicated destination for each account, library and output configuration.
+    A mismatched or unreadable manifest warns and disables auto-delete while
+    downloads continue. To start over after a scope change, stop icloudpd and
+    move `.icloudpd-autodelete.json` out of the download directory. The next complete
+    run only builds a new baseline. The manifest is replaced atomically.
+    In a multi-user command with auto-delete, sharing or nesting any primary or
+    alternate destination across configurations exits with code 2 before sign-in.
+    For directories that do not yet exist, use distinct names even on filesystems
+    where names can differ only by case.
+    Separate commands must also use disjoint trees because ownership is local to
+    each manifest. If another run holds a destination lock, icloudpd exits with
+    code 1 before downloading for that configuration. `--dry-run` leaves the
+    manifest and tracked files unchanged.
+
+    SHA-256 is calculated when a file is first tracked, including already present
+    files matched to current assets, and again before deletion. This adds a full-file
+    read at those points, especially noticeable for large videos or the initial scan.
+    A successful icloudpd rewrite of an unchanged tracked XMP sidecar refreshes
+    its fingerprint. An externally modified tracked sidecar keeps its old
+    fingerprint and is left alone. After an interruption, icloudpd uses
+    `.icloudpd-autodelete-xmp.jsonl` to verify its own writes against the last
+    saved manifest. This recovery does not count as a scan. When auto-delete
+    cannot load a manifest (filtered run, unreadable state or scope mismatch),
+    icloudpd can create new sidecars and leaves existing sidecars untouched.
+    If any tracked member changed, is unexpectedly missing or has an unsafe path,
+    its remaining files are kept.
+    Unfinished deletions are reconciled on the next complete run, still subject
+    to the two-scan and Recently Deleted checks.
+    Ownership checks also compare filesystem identities, so case variants,
+    equivalent Unicode names and hard links to a file owned by another asset
+    preserve the whole asset. Entries whose files are all gone are removed from
+    the manifest. Other stale entries expire after 30 consecutive complete scans
+    of absence. Expiry only removes tracking records and preserves sharing
+    protections on remaining entries.
 
     Can't be combined with [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) or
     [`--delete-after-download`](delete-after-download-parameter) (exit code 2): the assets they

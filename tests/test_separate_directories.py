@@ -6,12 +6,15 @@ import io
 import logging
 import os
 import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Tuple
 from unittest import TestCase, mock
 
 import pytest
 
 from icloudpd.autodelete import autodelete_photos
+from icloudpd.autodelete_manifest import AutoDeleteManifest
 from icloudpd.base import download_builder
 from icloudpd.cli import cli, parse
 from pyicloud_ipd.file_match import FileMatchPolicy
@@ -252,7 +255,7 @@ class SeparateDirectoriesTestCase(TestCase):
         self.assertFalse(any(p.startswith(os.path.normpath("/base")) for p in video_paths))
 
     def test_autodelete_photos_checks_separate_directories(self) -> None:
-        """autodelete_photos checks screenshot and video directories for deletions (#1494)"""
+        """Auto-delete uses the paths recorded under each destination (#1494)."""
         photo = make_asset("P1", "public.jpeg", "photo.jpg", "public.jpeg")
         screenshot = make_asset(
             "S1",
@@ -271,32 +274,24 @@ class SeparateDirectoriesTestCase(TestCase):
         library = mock.MagicMock()
         library.recently_deleted = [photo, screenshot, video]
 
-        deleted_paths: list[str] = []
-
-        with (
-            mock.patch("os.path.exists", return_value=True),
-            mock.patch(
-                "icloudpd.autodelete.delete_file",
-                side_effect=lambda _, path: deleted_paths.append(path),
-            ),
-        ):
-            autodelete_photos(
-                logging.getLogger("test"),
-                False,
-                library,
-                "none",
-                "/base",
-                [AssetVersionSize.ORIGINAL],
-                lambda f: f,
-                RawTreatmentPolicy.AS_IS,
-                lambda a: a.filename,
-                screenshot_directory="/screenshots",
-                video_directory="/videos",
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            data, screens, videos = (root / name for name in ("data", "screens", "videos"))
+            manifest = AutoDeleteManifest(
+                data,
+                "test-scope",
+                previous_active_ids={"kept"},
+                generation=2,
+                additional_roots=(screens, videos),
             )
-
-        self.assertTrue(any(p.startswith(os.path.normpath("/base")) for p in deleted_paths))
-        self.assertTrue(any(p.startswith(os.path.normpath("/screenshots")) for p in deleted_paths))
-        self.assertTrue(any(p.startswith(os.path.normpath("/videos")) for p in deleted_paths))
+            paths = [data / "photo.jpg", screens / "screen.png", videos / "movie.mov"]
+            for item, path in zip(library.recently_deleted, paths, strict=True):
+                path.parent.mkdir()
+                path.write_bytes(b"test file")
+                manifest.record_active(item.id, [str(path)])
+            manifest.active_ids = {"kept"}
+            autodelete_photos(logging.getLogger("test"), False, library, manifest)
+            self.assertTrue(all(not path.exists() for path in paths))
 
     def test_cassette_video_directory_downloads_and_skips_existing(self) -> None:
         """Standalone videos download into --video-directory and skip on second run (#1494)"""
@@ -451,8 +446,8 @@ class SeparateDirectoriesTestCase(TestCase):
             files_in(live_dir),
         )
 
-    def test_cassette_auto_delete_with_separate_directories(self) -> None:
-        """--auto-delete deletes from screenshot and video directories (#1494)"""
+    def test_cassette_filtered_auto_delete_with_separate_directories(self) -> None:
+        """A limited run keeps files in every configured download directory."""
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
         cookie_dir = os.path.join(base_dir, "cookie")
         data_dir = os.path.join(base_dir, "data")
@@ -503,13 +498,11 @@ class SeparateDirectoriesTestCase(TestCase):
         )
 
         self.assertEqual(0, result.exit_code)
-        # Screenshots and videos are deleted from their directories
-        self.assertIn("Deleted", result.output)
-        self.assertEqual([], files_in(screen_dir))
-        self.assertEqual([], files_in(video_dir))
-        # Non-deleted photo and live-photo video remain
-        self.assertEqual(["2018/07/30/IMG_7407.JPG"], files_in(data_dir))
-        self.assertEqual(["2018/07/30/IMG_7407.MOV"], files_in(live_dir))
+        self.assertIn("Skipping auto-delete: a complete unfiltered", result.output)
+        self.assertEqual(["2018/07/26/IMG_7383.PNG"], files_in(screen_dir))
+        self.assertEqual(["2018/07/30/IMG_7406.MOV"], files_in(video_dir))
+        self.assertEqual(["2018/07/12/IMG_7190.JPG", "2018/07/30/IMG_7407.JPG"], files_in(data_dir))
+        self.assertEqual(["2018/07/12/IMG_7190.MOV", "2018/07/30/IMG_7407.MOV"], files_in(live_dir))
 
     def test_cassette_screenshot_directory_downloads_screenshot(self) -> None:
         """Screenshots download into --screenshot-directory and not into --directory (#1494)"""
