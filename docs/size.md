@@ -45,7 +45,7 @@ The video part of a Live Photo has its own size option, [`--live-photo-size`](li
 
 The `original` video of an edited Live Photo doesn't match the edited still, so apps that pair them by ContentIdentifier (Immich, for one) show them apart. `adjusted` downloads the edited video instead: the medium one for an edited Live Photo, because iCloud has no full-size video for it, and the `original` one for an unedited Live Photo. iCloud doesn't always return an edited video that matches the still.
 
-Only the edited video gets the `-adjusted` suffix. An unedited Live Photo keeps the name of its `original` video, so switching to `adjusted` doesn't download it again. For an edited Live Photo the edited video is saved next to the `original` one, which stays and can be deleted.
+An unedited Live Photo keeps the name of its `original` video, so switching to `adjusted` doesn't download it again. For an edited one, the edited video is saved next to the `original` one, which stays and can be deleted.
 
 Otherwise there is no fallback for the video: when the chosen video size is not available in iCloud, the video is not downloaded. `--force-size` has no effect on it. Use [`--skip-live-photos`](skip-live-photos-parameter) to download only the still image.
 
