@@ -7,6 +7,7 @@ as PrimarySync1, and PrimarySync no longer exists. Based on the zone discovery i
 Tural Ali.
 """
 
+import base64
 import json
 from typing import Any, Dict, List
 from unittest import TestCase, mock
@@ -21,6 +22,21 @@ PRIVATE = f"{ROOT}/database/1/com.apple.photos.cloud/production/private"
 
 def zone(name: str) -> Dict[str, Any]:
     return {"zoneName": name, "ownerRecordName": "_owner", "zoneType": "REGULAR_CUSTOM_ZONE"}
+
+
+def album_record(name: str) -> Dict[str, Any]:
+    return {
+        "recordName": f"album-{name}",
+        "recordType": "CPLAlbum",
+        "fields": {
+            "albumNameEnc": {
+                "value": base64.b64encode(name.encode()).decode(),
+                "type": "ENCRYPTED_BYTES",
+            },
+            "albumType": {"value": 0, "type": "INT64"},
+        },
+        "deleted": False,
+    }
 
 
 def indexing_state(state: str) -> Dict[str, Any]:
@@ -43,11 +59,13 @@ class FakeICloud:
         zones_list: List[Dict[str, Any]] | Exception,
         error_code: str = "ZONE_NOT_FOUND",
         indexing_zones: List[str] | None = None,
+        albums: List[Dict[str, Any]] | None = None,
     ):
         self.existing_zones = existing_zones
         self.indexing_zones = indexing_zones or []
         self.zones_list = zones_list
         self.error_code = error_code
+        self.albums = albums or []
         self.urls: List[str] = []
         self.session = mock.MagicMock()
         self.session.post.side_effect = self.post
@@ -58,7 +76,10 @@ class FakeICloud:
             if isinstance(self.zones_list, Exception):
                 raise self.zones_list
             return mock.MagicMock(**{"json.return_value": {"zones": self.zones_list}})
-        zone_name = json.loads(data)["zoneID"]["zoneName"]
+        payload = json.loads(data)
+        if payload.get("query", {}).get("recordType") == "CPLAlbumByPositionLive":
+            return mock.MagicMock(**{"json.return_value": {"records": self.albums}})
+        zone_name = payload["zoneID"]["zoneName"]
         if zone_name not in self.existing_zones:
             raise PyiCloudServiceNotActivatedException(
                 "Apple iCloud setup is not complete", self.error_code
@@ -199,7 +220,8 @@ class Issue1361MovedPrimaryZoneTest(TestCase):
     def test_owner_shared_library_served_via_private_endpoint_is_shared(self) -> None:
         """An owner's own shared library is served through the private endpoint's zone list
         (the shared endpoint only lists libraries you were invited to), so a SharedSync zone
-        found there must still be classified as a shared library."""
+        found there must still be classified as a shared library, while keeping the private
+        endpoint it was served from."""
         icloud = FakeICloud(
             ["PrimarySync", "SharedSync-1234"],
             [{"zoneID": zone("PrimarySync")}, {"zoneID": zone("SharedSync-1234")}],
@@ -210,6 +232,22 @@ class Issue1361MovedPrimaryZoneTest(TestCase):
 
         self.assertIs(private["PrimarySync"], photos)
         self.assertEqual(private["SharedSync-1234"].library_type, "shared")
+        self.assertEqual(private["SharedSync-1234"].endpoint_type, "private")
+        self.assertEqual(private["SharedSync-1234"].service_endpoint, PRIVATE)
+
+    def test_owner_shared_library_served_via_private_endpoint_lists_albums(self) -> None:
+        """An owner's own shared library is served by the private endpoint, so it still lists
+        user albums; only libraries served by the shared endpoint (invitees) have none."""
+        icloud = FakeICloud(
+            ["PrimarySync", "SharedSync-1234"],
+            [{"zoneID": zone("PrimarySync")}, {"zoneID": zone("SharedSync-1234")}],
+            albums=[album_record("Family")],
+        )
+        photos = icloud.photos()
+
+        albums = photos.private_libraries["SharedSync-1234"].albums
+
+        self.assertIn("Family", albums)
 
     def test_primary_sync_is_listed_as_the_primary_library(self) -> None:
         """zones/list gives PrimarySync with more fields than the default zone ID: the indexing

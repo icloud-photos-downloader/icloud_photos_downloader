@@ -5,7 +5,11 @@
 - fix: an owner's own shared library is served through the private endpoint's zone list (the
   shared endpoint only lists libraries you were invited to), so a `SharedSync` zone found there
   was classified as private and `--prune-orphans` was skipped for it; it is now classified as a
-  shared library regardless of which endpoint served it
+  shared library regardless of which endpoint served it, and its albums are still listed. For
+  owners who already run `--prune-orphans --library SharedSync-…`, the first run after this
+  change writes the baseline and later runs start quarantining; a `--prune-orphans-adopt-existing`
+  left in the configuration will quarantine unmatched files on the first run, so try it with
+  `--dry-run` first
 
 ## 1.35.0 (2026-11-27)
 

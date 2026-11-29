@@ -319,12 +319,17 @@ class PhotoLibrary:
         zone_id: Dict[str, Any],
         library_type: str,
         ignore_indexing_state: bool = False,
+        endpoint_type: str | None = None,
     ):
         self.service_endpoint = service_endpoint
         self.params = params
         self.session = session
         self.zone_id = zone_id
+        # library_type is the effective type used by --prune-orphans; endpoint_type is the
+        # endpoint that served the zone. An owner's own shared library is served by the
+        # private endpoint, so the two can differ.
         self.library_type = library_type
+        self.endpoint_type = endpoint_type if endpoint_type is not None else library_type
         self.ignore_indexing_state = ignore_indexing_state
         # set when the run continued past a RUNNING state because of the option, so the
         # end of the run can say that the listing may be incomplete
@@ -478,7 +483,10 @@ class PhotoLibrary:
         comes from the same query filtered on the folder's id, so folders are walked one
         level at a time. An album in a folder gets the path "Folder/Subfolder/Album";
         folders themselves hold no photos and are not returned."""
-        if self.library_type == "shared":
+        # Libraries you were invited to (served by the shared endpoint) expose no albums
+        # through this query. An owner's own shared library is served by the private
+        # endpoint, so it still lists albums.
+        if self.endpoint_type == "shared":
             return []
         albums: list[Tuple[str, Dict[str, Any]]] = []
         visited: set[str] = set()
@@ -682,9 +690,10 @@ class PhotosService(PhotoLibrary):
                     continue
                 # An owner's own shared library is served through the private endpoint's
                 # zone list (the shared endpoint only lists libraries you were invited to),
-                # so a SharedSync zone found here is still a shared library.
+                # so a SharedSync zone found here is still a shared library. The endpoint
+                # type stays private, so its albums are still listed.
                 effective_type = (
-                    "shared" if zone_id["zoneName"].startswith("SharedSync") else library_type
+                    "shared" if zone_id["zoneName"].startswith("SharedSync-") else library_type
                 )
                 libraries[zone_id["zoneName"]] = PhotoLibrary(
                     service_endpoint,
@@ -692,6 +701,7 @@ class PhotosService(PhotoLibrary):
                     self.session,
                     zone_id=zone_id,
                     library_type=effective_type,
+                    endpoint_type=library_type,
                     ignore_indexing_state=self.ignore_indexing_state,
                 )
         except Exception as e:
