@@ -139,14 +139,17 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
         with self.assertRaisesRegex(ValueError, "Expected resVidMedRes, but missing it"):
             broken.versions  # noqa: B018
 
-    def test_filename_has_the_adjusted_suffix_for_edited_and_unedited(self) -> None:
-        for edited in [True, False]:
-            paths = inspect_paths(make_live_photo(edited=edited), LivePhotoVersionSize.ADJUSTED)
-            self.assertIn(
-                os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC-adjusted.MOV"),
-                paths,
-                f"edited={edited}",
-            )
+    def test_edited_video_has_the_adjusted_suffix(self) -> None:
+        paths = inspect_paths(make_live_photo(edited=True), LivePhotoVersionSize.ADJUSTED)
+        self.assertIn(os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC-adjusted.MOV"), paths)
+        self.assertNotIn(os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC.MOV"), paths)
+
+    def test_unedited_video_keeps_the_name_of_the_original_video(self) -> None:
+        paths = inspect_paths(make_live_photo(edited=False), LivePhotoVersionSize.ADJUSTED)
+        self.assertIn(os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC.MOV"), paths)
+        self.assertNotIn(
+            os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC-adjusted.MOV"), paths
+        )
 
     def test_other_sizes_keep_their_names(self) -> None:
         photo = make_live_photo(edited=True)
@@ -181,20 +184,31 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
         self.assertNotIn(
             os.path.join(os.path.normpath("/base"), "IMG_1234_HEVC-adjusted.MOV"), paths
         )
+        unedited = inspect_paths(
+            make_live_photo(edited=False),
+            LivePhotoVersionSize.ADJUSTED,
+            live_photo_directory="/live",
+        )
+        self.assertIn(os.path.normpath("/live/IMG_1234_HEVC.MOV"), unedited)
 
-    def _downloaded_versions(self, photo: PhotoAsset) -> List[Tuple[str, AssetVersion]]:
+    def _sync(
+        self,
+        photo: PhotoAsset,
+        directory: str,
+        size: LivePhotoVersionSize,
+        policy: FileMatchPolicy = FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+    ) -> List[Tuple[str, AssetVersion]]:
+        """a sync run: downloads write a file as big as the version they were given"""
         calls: List[Tuple[str, AssetVersion]] = []
 
         def fake_download(*args: Any) -> bool:
             calls.append((os.path.basename(args[4]), args[5]))
             os.makedirs(os.path.dirname(args[4]), exist_ok=True)
-            open(args[4], "wb").close()
+            with open(args[4], "wb") as f:
+                f.write(b"x" * args[5].size)
             return True
 
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            mock.patch("icloudpd.download.download_media", side_effect=fake_download),
-        ):
+        with mock.patch("icloudpd.download.download_media", side_effect=fake_download):
             download_builder(
                 logging.getLogger("test"),
                 "none",
@@ -204,18 +218,30 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
                 False,
                 False,
                 False,
-                LivePhotoVersionSize.ADJUSTED,
+                size,
                 False,
-                FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                policy,
                 False,
                 lp_filename_concatinator,
-                lambda a: a.filename,
+                lambda a: build_filename_with_policies(policy, lambda f: f, a),
                 RawTreatmentPolicy.AS_IS,
                 mock.MagicMock(),
                 mock.MagicMock(),
                 photo,
             )
         return calls
+
+    def _videos(self, directory: str) -> Dict[str, int]:
+        """the videos in a directory, by the part of the name from _HEVC on, with their sizes"""
+        return {
+            name[name.index("_HEVC") :]: os.path.getsize(os.path.join(directory, name))
+            for name in os.listdir(directory)
+            if name.endswith(".MOV")
+        }
+
+    def _downloaded_versions(self, photo: PhotoAsset) -> List[Tuple[str, AssetVersion]]:
+        with tempfile.TemporaryDirectory() as directory:
+            return self._sync(photo, directory, LivePhotoVersionSize.ADJUSTED)
 
     def test_edited_live_photo_downloads_the_medium_video(self) -> None:
         calls = self._downloaded_versions(make_live_photo(edited=True))
@@ -226,8 +252,45 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
     def test_unedited_live_photo_downloads_the_original_video(self) -> None:
         calls = self._downloaded_versions(make_live_photo(edited=False))
         videos = [(name, version) for name, version in calls if name.endswith(".MOV")]
-        self.assertEqual(["IMG_1234_HEVC-adjusted.MOV"], [name for name, _ in videos])
+        self.assertEqual(["IMG_1234_HEVC.MOV"], [name for name, _ in videos])
         self.assertEqual(5000, videos[0][1].size)
+
+    def test_switching_from_original_does_not_download_unedited_videos_again(self) -> None:
+        for policy in [FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX, FileMatchPolicy.NAME_ID7]:
+            with tempfile.TemporaryDirectory() as directory:
+                photo = make_live_photo(edited=False)
+                self._sync(photo, directory, LivePhotoVersionSize.ORIGINAL, policy)
+                before = self._videos(directory)
+                calls = self._sync(photo, directory, LivePhotoVersionSize.ADJUSTED, policy)
+                self.assertEqual([], [n for n, _ in calls if n.endswith(".MOV")], policy)
+                self.assertEqual(before, self._videos(directory), policy)
+
+    def test_switching_from_original_adds_the_edited_video_next_to_the_original(self) -> None:
+        for policy in [FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX, FileMatchPolicy.NAME_ID7]:
+            with tempfile.TemporaryDirectory() as directory:
+                photo = make_live_photo(edited=True)
+                self._sync(photo, directory, LivePhotoVersionSize.ORIGINAL, policy)
+                self._sync(photo, directory, LivePhotoVersionSize.ADJUSTED, policy)
+                self.assertEqual(
+                    {"_HEVC.MOV": 5000, "_HEVC-adjusted.MOV": 700},
+                    self._videos(directory),
+                    policy,
+                )
+
+    def test_live_photo_edited_after_an_adjusted_sync_gets_its_edited_video(self) -> None:
+        for policy in [FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX, FileMatchPolicy.NAME_ID7]:
+            with tempfile.TemporaryDirectory() as directory:
+                self._sync(
+                    make_live_photo(edited=False), directory, LivePhotoVersionSize.ADJUSTED, policy
+                )
+                self._sync(
+                    make_live_photo(edited=True), directory, LivePhotoVersionSize.ADJUSTED, policy
+                )
+                self.assertEqual(
+                    {"_HEVC.MOV": 5000, "_HEVC-adjusted.MOV": 700},
+                    self._videos(directory),
+                    policy,
+                )
 
     def test_live_photo_without_video_downloads_only_the_still(self) -> None:
         calls = self._downloaded_versions(make_live_photo(edited=False, with_video=False))
@@ -257,3 +320,4 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
                 live_photo_directory="/live",
             )
         self.assertIn(os.path.normpath("/live/IMG_1234_HEVC-adjusted.MOV"), deleted)
+        self.assertIn(os.path.normpath("/live/IMG_1234_HEVC.MOV"), deleted)
