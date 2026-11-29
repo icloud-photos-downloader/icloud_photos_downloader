@@ -73,8 +73,8 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
     )
     cloned.add_argument(
         "--live-photo-size",
-        help="Live Photo video size to download. Default: %(default)s",
-        choices=["original", "medium", "thumb"],
+        help="Live Photo video size to download. adjusted is the medium video of an edited Live Photo and the original video of an unedited one. Default: %(default)s",
+        choices=["original", "adjusted", "medium", "thumb"],
         default="original",
         action="store",
         type=lower,

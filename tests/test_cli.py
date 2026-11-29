@@ -412,6 +412,7 @@ class CliTestCase(TestCase):
     def test_live_photo_size_choices(self) -> None:
         for choice, expected in [
             ("original", LivePhotoVersionSize.ORIGINAL),
+            ("adjusted", LivePhotoVersionSize.ADJUSTED),
             ("medium", LivePhotoVersionSize.MEDIUM),
             ("thumb", LivePhotoVersionSize.THUMB),
         ]:

@@ -41,9 +41,13 @@ Assets downloaded as `medium` or `thumb` get the size as a suffix in their name,
 
 ## Live Photo Videos
 
-The video part of a Live Photo has its own size option, [`--live-photo-size`](live-photo-size-parameter): `original` (default), `medium` or `thumb`. It is independent of `--size`, so `--size medium` still downloads the `original` video unless `--live-photo-size` says otherwise. Sizes other than `original` add a suffix to the name, see [Live Photos](naming).
+The video part of a Live Photo has its own size option, [`--live-photo-size`](live-photo-size-parameter): `original` (default), `adjusted`, `medium` or `thumb`. It is independent of `--size`, so `--size medium` still downloads the `original` video unless `--live-photo-size` says otherwise. Sizes other than `original` add a suffix to the name, see [Live Photos](naming).
 
-There is no fallback for the video: when the chosen video size is not available in iCloud, the video is not downloaded. `--force-size` has no effect on it. Use [`--skip-live-photos`](skip-live-photos-parameter) to download only the still image.
+The `original` video of an edited Live Photo doesn't match the edited still, so apps that pair them by ContentIdentifier (Immich, for one) show them apart. `adjusted` downloads the edited video instead: the medium one for an edited Live Photo, because iCloud has no full-size video for it, and the `original` one for an unedited Live Photo. iCloud doesn't always return an edited video that matches the still.
+
+A video downloaded before the Live Photo was edited is not replaced. The edited video is saved next to it with its size in the name, or, with `--file-match-policy name-id7`, not saved at all.
+
+Otherwise there is no fallback for the video: when the chosen video size is not available in iCloud, the video is not downloaded. `--force-size` has no effect on it. Use [`--skip-live-photos`](skip-live-photos-parameter) to download only the still image.
 
 (special-sizes)=
 ## Special Sizes

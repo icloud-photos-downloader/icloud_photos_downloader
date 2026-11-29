@@ -126,7 +126,11 @@ def autodelete_photos(
                     lp_filename_generator,
                     media.item_type,
                 )
-                if _size in [LivePhotoVersionSize.MEDIUM, LivePhotoVersionSize.THUMB]:
+                if _size in [
+                    LivePhotoVersionSize.ADJUSTED,
+                    LivePhotoVersionSize.MEDIUM,
+                    LivePhotoVersionSize.THUMB,
+                ]:
                     # named like the download with --live-photo-size medium or thumb
                     version_filename = add_suffix_to_filename(
                         size_to_suffix(_size), version_filename

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `--live-photo-size adjusted` downloads the edited video of an edited Live Photo, which apps that pair by ContentIdentifier (Immich, for one) can match to the edited still [#1100](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1100)
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only
