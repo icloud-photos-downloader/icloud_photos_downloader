@@ -349,7 +349,9 @@ def test_deletes_only_unchanged_eligible_asset(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("change", ["same-size", "different-size", "missing", "symlink"])
-def test_changed_asset_preserves_all_members_and_fingerprints(tmp_path: Path, change: str) -> None:
+def test_changed_asset_preserves_all_members_and_fingerprints(
+    tmp_path: Path, change: str, caplog: pytest.LogCaptureFixture
+) -> None:
     manifest = _eligible(tmp_path)
     target = tmp_path / "removed.jpg"
     sidecar = tmp_path / "removed.jpg.xmp"
@@ -371,6 +373,7 @@ def test_changed_asset_preserves_all_members_and_fingerprints(tmp_path: Path, ch
             _autodelete(manifest, "removed")
     else:
         _autodelete(manifest, "removed")
+        assert str(target) in caplog.text
     assert sidecar.read_bytes() == b"sidecar"
     assert manifest.files["removed"] == before
     assert (tmp_path / "kept.jpg").exists()
@@ -497,3 +500,28 @@ def test_expiry_cannot_turn_shared_files_into_a_deletion_candidate(
         manifest.save()
     assert survivor.read_bytes() == b"shared"
     assert "later-deleted" in manifest.protected_ids
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows path resolution")
+def test_windows_case_variant_survives_manifest_round_trip(tmp_path: Path) -> None:
+    folder = tmp_path / "Family"
+    folder.mkdir()
+    stored = folder / "Photo.JPG"
+    stored.write_bytes(b"photo")
+    alternate = tmp_path / "family" / "PHOTO.jpg"
+    if not alternate.exists():
+        pytest.skip("temporary directory is case-sensitive")
+    assert alternate.samefile(stored)
+    manifest = AutoDeleteManifest(tmp_path, SCOPE)
+    manifest.record_active("first", [str(alternate)])
+    manifest.record_active("second", [str(stored)])
+    manifest.commit_generation()
+    manifest.save()
+    for _ in range(2):
+        manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+        manifest.record_active("second", [str(stored)])
+        assert manifest.matches_file("first", str(alternate))
+        _autodelete(manifest, "first")
+        manifest.commit_generation()
+        manifest.save()
+    assert stored.read_bytes() == b"photo"

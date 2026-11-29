@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Iterable
+from typing import BinaryIO, Iterable
 
 from icloudpd.prune import FileRecord, file_record, lock_file
 
@@ -45,6 +45,8 @@ class AutoDeleteManifest:
         self._roots[self._input_root] = self.root
         self._resolved_roots = set(self._roots.values())
         self.path = self.root / self.filename
+        self._xmp_log = self.root / ".icloudpd-autodelete-xmp.jsonl"
+        self._xmp_log_file: BinaryIO | None = None
         self.scope = scope
         self.temp_suffix = temp_suffix
         self.files = files or {}
@@ -78,6 +80,12 @@ class AutoDeleteManifest:
         try:
             manifest._lock_destinations(dry_run)
             manifest._read()
+            if not dry_run and manifest._xmp_log.exists():
+                # Compact recovered fingerprints under the lock, without recording a scan.
+                if manifest.has_previous_generation:
+                    manifest.save()
+                else:
+                    manifest._xmp_log.unlink()
         except BaseException:
             manifest.close()
             raise
@@ -147,6 +155,7 @@ class AutoDeleteManifest:
                 ):
                     raise ValueError(f"invalid {key}")
                 setattr(self, key, set(ids))
+            self._recover_sidecars()
         except (OSError, ValueError, TypeError) as error:
             raise ValueError(
                 f"cannot safely read auto-delete manifest {self.path}: {error}"
@@ -228,25 +237,82 @@ class AutoDeleteManifest:
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
 
-    def rewrite_sidecar(self, asset_id: str, path: str, write: Callable[[], bytes | None]) -> bool:
-        """Return False if a known sidecar changed outside icloudpd."""
+    def _recover_sidecars(self) -> None:
+        if self._xmp_log.is_symlink():
+            raise ValueError("XMP recovery log must not be a symbolic link")
+        if not self._xmp_log.exists():
+            return
+        with self._xmp_log.open("rb") as log:
+            # A completed save or a scope reset makes receipts for the old manifest obsolete.
+            if log.readline().strip() != file_record(self.path)["sha256"].encode("ascii"):
+                return
+            for line in log:
+                if not line.endswith(b"\n"):
+                    break  # the writer never starts a rewrite until its receipt is durable
+                asset_id, relative, digest = json.loads(line)
+                records = self.files.get(asset_id, {})
+                if relative in records and relative.endswith(".xmp"):
+                    target = self._local_path(relative)
+                    if target.is_file():
+                        actual = file_record(target)
+                        if actual["sha256"] == digest:
+                            records[relative] = actual
+
+    def _log_sidecar(self, asset_id: str, relative: str, digest: str) -> None:
+        if self._xmp_log_file is None:
+            header = file_record(self.path)["sha256"].encode("ascii") + b"\n"
+            fd = os.open(self._xmp_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            self._xmp_log_file = self._locks.enter_context(os.fdopen(fd, "wb"))
+            self._xmp_log_file.write(header)
+        log = self._xmp_log_file
+        log.write(json.dumps([asset_id, relative, digest]).encode("ascii") + b"\n")
+        log.flush()
+        os.fsync(log.fileno())
+
+    def rewrite_sidecar(
+        self, asset_id: str, path: str, write: Callable[[Callable[[bytes], None]], bytes | None]
+    ) -> bool:
+        """Authorize only the previous fingerprint and exact bytes produced by the writer."""
         relative = self._relative(path)
-        records = self.files.get(asset_id)
-        if (
-            records is not None
-            and relative in records
-            and self._file_identity(relative) is not None
-            and not self.matches_file(asset_id, path)
-        ):
+        target = self._local_path(relative)
+        expected = self.files.get(asset_id, {}).get(relative)
+        exists = self._file_identity(relative) is not None
+        if expected is not None and exists and not self.matches_file(asset_id, path):
             return False
-        written = write()
-        if written is not None:
-            records = self.files.setdefault(asset_id, {})
-            records[relative] = {
-                "size": len(written),
-                "sha256": hashlib.sha256(written).hexdigest(),
+
+        def write_content(content: bytes) -> None:
+            record: FileRecord = {
+                "size": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
             }
+            if expected is None:
+                target.write_bytes(content)
+            elif not exists or expected != record:
+                if exists and target.stat().st_nlink > 1:
+                    raise ValueError("keeping a hard-linked XMP sidecar")
+                # Persist the writer's intended digest before replacing the file.
+                # A restart accepts either the old contents or this exact result.
+                if self.has_previous_generation:
+                    self._log_sidecar(asset_id, relative, record["sha256"])
+                fd, temporary = tempfile.mkstemp(dir=target.parent, suffix=".part")
+                try:
+                    with os.fdopen(fd, "wb") as output:
+                        output.write(content)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    if exists:
+                        os.chmod(temporary, stat.S_IMODE(target.stat().st_mode))
+                        if not self.matches_file(asset_id, path):
+                            raise ValueError("XMP sidecar changed during rewrite")
+                    elif os.path.lexists(target):
+                        raise ValueError("XMP sidecar appeared during rewrite")
+                    os.replace(temporary, target)
+                finally:
+                    Path(temporary).unlink(missing_ok=True)
+            self.files.setdefault(asset_id, {})[relative] = record
             self.invalidate_ownership()
+
+        write(write_content)
         return True
 
     def invalidate_ownership(self) -> None:
@@ -449,6 +515,10 @@ class AutoDeleteManifest:
                     os.fsync(directory_fd)
                 finally:
                     os.close(directory_fd)
+            if self._xmp_log_file is not None:
+                self._xmp_log_file.close()
+                self._xmp_log_file = None
+            self._xmp_log.unlink(missing_ok=True)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)

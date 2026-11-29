@@ -366,7 +366,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter), so with the default structure the video of
     a Live Photo taken on 4 November 2020 goes to `X/2020/11/04/`.
-    [`--auto-delete`](auto-delete-parameter) also looks for those videos there.
+    [`--auto-delete`](auto-delete-parameter) tracks those videos there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Videos downloaded before the option was set stay next to the photos: they are not moved,
     and `--auto-delete` doesn't remove them.
 
@@ -382,7 +384,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Downloads screenshots to directory X instead of [`--directory`](directory-parameter).
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter).
-    [`--auto-delete`](auto-delete-parameter) also looks for screenshots there.
+    [`--auto-delete`](auto-delete-parameter) tracks screenshots there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Screenshots downloaded before the option was set stay in [`--directory`](directory-parameter):
     they are not moved, and `--auto-delete` doesn't remove them. Setting this on an existing library
     causes all screenshots to be re-downloaded into X.
@@ -403,7 +407,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Downloads standalone videos to directory X instead of [`--directory`](directory-parameter).
     The [folder structure](folder-structure-parameter) is applied inside it in the same way
     as in [`--directory`](directory-parameter).
-    [`--auto-delete`](auto-delete-parameter) also looks for videos there.
+    [`--auto-delete`](auto-delete-parameter) tracks videos there.
+    Changing this destination disables cleanup until you stop icloudpd and move
+    `.icloudpd-autodelete.json` aside in the main download directory.
     Videos downloaded before the option was set stay in [`--directory`](directory-parameter):
     they are not moved, and `--auto-delete` doesn't remove them. Setting this on an existing library
     causes all videos to be re-downloaded into X.
@@ -624,18 +630,26 @@ code 2 without doing anything. The rejected combinations are listed with each op
     downloads continue. To start over after a scope change, stop icloudpd and
     move `.icloudpd-autodelete.json` out of the download directory. The next complete
     run only builds a new baseline. The manifest is replaced atomically.
-    A lock in each configured destination prevents overlapping auto-delete runs
-    from writing there at the same time. `--dry-run` leaves the manifest and tracked
-    files unchanged.
+    In a multi-user command with auto-delete, sharing or nesting any primary or
+    alternate destination across configurations exits with code 2 before sign-in.
+    For directories that do not yet exist, use distinct names even on filesystems
+    where names can differ only by case.
+    Separate commands must also use disjoint trees because ownership is local to
+    each manifest. If another run holds a destination lock, icloudpd exits with
+    code 1 before downloading for that configuration. `--dry-run` leaves the
+    manifest and tracked files unchanged.
 
     SHA-256 is calculated when a file is first tracked, including already present
     files matched to current assets, and again before deletion. This adds a full-file
     read at those points, especially noticeable for large videos or the initial scan.
     A successful icloudpd rewrite of an unchanged tracked XMP sidecar refreshes
     its fingerprint. An externally modified tracked sidecar keeps its old
-    fingerprint and is left alone. Filtered runs with `--auto-delete` can create
-    sidecars for new files and leave existing sidecars untouched. If any tracked
-    member of an asset changed, is unexpectedly missing or has an unsafe path,
+    fingerprint and is left alone. After an interruption, icloudpd uses
+    `.icloudpd-autodelete-xmp.jsonl` to verify its own writes against the last
+    saved manifest. This recovery does not count as a scan. When auto-delete
+    cannot load a manifest (filtered run, unreadable state or scope mismatch),
+    icloudpd can create new sidecars and leaves existing sidecars untouched.
+    If any tracked member changed, is unexpectedly missing or has an unsafe path,
     its remaining files are kept.
     Unfinished deletions are reconciled on the next complete run, still subject
     to the two-scan and Recently Deleted checks.

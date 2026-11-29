@@ -1,9 +1,11 @@
 import argparse
 import copy
 import datetime
+import os
 import pathlib
 import sys
-from itertools import dropwhile
+import unicodedata
+from itertools import combinations, dropwhile
 from operator import eq, not_
 from typing import Any, Callable, Dict, Iterable, Sequence, Tuple
 
@@ -716,6 +718,55 @@ def delete_list_error(global_ns: GlobalConfig, user_nses: Sequence[UserConfig]) 
     return None
 
 
+def _destination_key(path: pathlib.Path) -> tuple[int, int, tuple[str, ...]]:
+    # Use physical identity where possible (including case aliases and bind mounts).
+    # For missing components we cannot establish case sensitivity before download.
+    missing: list[str] = []
+    while True:
+        try:
+            info = path.stat()
+            return info.st_dev, info.st_ino, tuple(reversed(missing))
+        except FileNotFoundError:
+            if path == path.parent:
+                raise
+            missing.append(unicodedata.normalize("NFC", path.name).casefold())
+            path = path.parent
+
+
+def auto_delete_destination_error(configs: Sequence[UserConfig]) -> str | None:
+    if len(configs) < 2 or not any(config.auto_delete for config in configs):
+        return None
+    try:
+        destinations = [
+            {
+                resolved
+                for path in (
+                    config.directory,
+                    config.live_photo_directory,
+                    config.screenshot_directory,
+                    config.video_directory,
+                )
+                if path
+                # Downloads normalize ".." before walking the filesystem. State and
+                # locks also resolve the supplied path, so account for both trees.
+                for resolved in (
+                    pathlib.Path(os.path.normpath(path)).resolve(),
+                    pathlib.Path(path).resolve(),
+                )
+            }
+            for config in configs
+        ]
+        for left, right in combinations(destinations, 2):
+            for roots, others in ((left, right), (right, left)):
+                keys = {_destination_key(path) for path in roots}
+                for path in others:
+                    if any(_destination_key(parent) in keys for parent in (path, *path.parents)):
+                        return f"--auto-delete requires non-overlapping destinations across users: {path}"
+    except (OSError, RuntimeError) as error:
+        return f"--auto-delete cannot verify destination directories: {error}"
+    return None
+
+
 def cli() -> int:
     try:
         global_ns, user_nses = parse(sys.argv[1:])
@@ -866,6 +917,10 @@ def cli() -> int:
                 "--xmp-sidecar-only cannot be combined with --prune-orphans, --delete-after-download, "
                 "--keep-icloud-recent-days, --until-found or --only-print-filenames"
             )
+            return 2
+
+        elif (destination_error := auto_delete_destination_error(user_nses)) is not None:
+            print(destination_error)
             return 2
 
         elif any(

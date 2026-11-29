@@ -3,8 +3,11 @@
 import datetime
 import json
 import logging
+import multiprocessing
+import os
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +20,7 @@ from icloudpd.base import _process_all_users_once, download_scope
 from icloudpd.cli import parse
 from icloudpd.prune import PruneSnapshot, file_record, lock_file
 from icloudpd.status import StatusExchange
+from icloudpd.xmp_sidecar import generate_xmp_file
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.item_type import AssetItemType
@@ -362,7 +366,19 @@ def test_missing_local_asset_does_not_invalidate_a_complete_inventory(
 
 
 @pytest.mark.parametrize(
-    "change", ["version", "favorite", "external", "external-filtered", "missing", "write-error"]
+    "change",
+    [
+        "version",
+        "favorite",
+        "external",
+        "external-filtered",
+        "missing",
+        "write-error",
+        "short-listing",
+        "cancel",
+        "external-after-cancel",
+        "abrupt-stop",
+    ],
 )
 def test_xmp_refresh_with_real_writer(
     tmp_path: Path, media_writer: mock.MagicMock, change: str
@@ -375,6 +391,7 @@ def test_xmp_refresh_with_real_writer(
     before = target.read_bytes()
     original_record = file_record(target)
     edited = change in ("external", "external-filtered")
+    interrupted = change in {"short-listing", "cancel", "external-after-cancel", "abrupt-stop"}
     if edited:
         # The toolkit still identifies icloudpd. The original writer would
         # otherwise overwrite this document during a metadata refresh.
@@ -396,24 +413,116 @@ def test_xmp_refresh_with_real_writer(
         else nullcontext(),
     ):
         run_options = (*extra, "--recent", "2") if change == "external-filtered" else extra
-        assert run(tmp_path, active, run_options) == 0
+        exchange = StatusExchange()
+        if change == "short-listing":
+            active.all.__len__.return_value = 3
+        elif interrupted:
+
+            def stop_inventory() -> Iterator[PhotoAsset]:
+                if change == "abrupt-stop":
+                    raise KeyboardInterrupt
+                exchange.get_progress().cancel = True
+                return iter(())
+
+            active.hidden.__iter__.side_effect = stop_inventory
+
+        if change == "abrupt-stop":
+            with pytest.raises(KeyboardInterrupt):
+                run(tmp_path, active, run_options, exchange)
+        else:
+            assert run(tmp_path, active, run_options, exchange) == (
+                1 if change == "short-listing" else 0
+            )
+    if interrupted:
+        assert manifest_path(tmp_path).read_bytes() == manifest_before
+        assert target.read_bytes() != before
+        if change == "external-after-cancel":
+            target.write_bytes(target.read_bytes() + b"\n<!-- user edit after cancellation -->")
+            edited = True
+            edit = target.read_bytes()
+        # A fresh manifest must recover even when the asset never appears active again.
+        restored = AutoDeleteManifest.load(tmp_path / "data", json.loads(manifest_before)["scope"])
+        assert restored.generation == 1
+
     if change == "external-filtered":
         assert manifest_path(tmp_path).read_bytes() == manifest_before
     relative = str(target.relative_to(tmp_path / "data"))
     state = json.loads(manifest_path(tmp_path).read_text())
-    fingerprint = state["files"]["removed"][relative]
+    fingerprint = (restored.files if interrupted else state["files"])["removed"][relative]
     if edited or change == "write-error":
         assert target.read_bytes() == edit
         assert fingerprint == original_record
     else:
         assert target.read_bytes() != before
         assert fingerprint == file_record(target) != original_record
+    if change == "short-listing":
+        removed._asset_record["fields"]["isFavorite"] = {"value": 1}
+        assert run(tmp_path, library(kept, removed), extra) == 0
+        assert b"<xmp:Rating>5</xmp:Rating>" in target.read_bytes()
+        assert json.loads(manifest_path(tmp_path).read_text())["files"]["removed"][
+            relative
+        ] == file_record(target)
     current = library(kept, deleted=(removed,))
     assert run(tmp_path, current, extra) == 0
     assert target.exists()
     assert run(tmp_path, current, extra) == 0
     assert target.exists() == edited
     assert (target.parent / "photo.JPG").exists() == edited
+
+
+def _stop_during_xmp_write(media: Path, root: Path, scope: str, before_replace: bool) -> None:
+    manifest = AutoDeleteManifest.open(root, scope, False, additional_roots=(), temp_suffix=".part")
+    write = partial(
+        generate_xmp_file,
+        LOGGER,
+        str(media),
+        {"fields": {"isFavorite": {"value": 1}}},
+        False,
+        AssetVersionSize.ORIGINAL,
+    )
+    with (
+        mock.patch("os.replace", side_effect=lambda *_: os._exit(19))
+        if before_replace
+        else nullcontext()
+    ):
+        assert manifest.rewrite_sidecar("removed", str(media) + ".xmp", write)
+    os._exit(20)  # Skip all finally blocks and simulate losing the process.
+
+
+@pytest.mark.parametrize("before_replace", [True, False])
+def test_killed_xmp_writer_recovers_only_the_installed_version(
+    tmp_path: Path, media_writer: mock.MagicMock, before_replace: bool
+) -> None:
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    extra = ("--xmp-sidecar",)
+    assert run(tmp_path, library(removed, kept), extra) == 0
+    root = tmp_path / "data"
+    media = root / "2018/07/12/photo.JPG"
+    sidecar = media.with_suffix(".JPG.xmp")
+    original = file_record(sidecar)
+    before = manifest_path(tmp_path).read_bytes()
+    scope = json.loads(before)["scope"]
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_stop_during_xmp_write, args=(media, root, scope, before_replace)
+    )
+    worker.start()
+    try:
+        worker.join(30)
+        assert worker.exitcode == (19 if before_replace else 20)
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        worker.close()
+    assert manifest_path(tmp_path).read_bytes() == before
+    assert (file_record(sidecar) == original) == before_replace
+    recovered = AutoDeleteManifest.load(root, scope)
+    assert recovered.matches_file("removed", str(sidecar))
+    current = library(kept, deleted=(removed,))
+    assert run(tmp_path, current, extra) == 0
+    assert sidecar.exists()
+    assert run(tmp_path, current, extra) == 0
+    assert not sidecar.exists()
 
 
 def test_deletion_uses_recorded_live_photo_screenshot_and_video_destinations(
@@ -629,3 +738,75 @@ def test_pruning_and_autodelete_keep_independent_states_and_existing_prune_behav
     assert len(copies) == 1 and copies[0].read_bytes() == b"photo"
     assert "removed" not in json.loads(prune_path.read_text())["files"]
     assert (root / "2018/07/12/kept.JPG").exists()
+
+
+@pytest.mark.parametrize(
+    "first_option,second_option,relation",
+    [
+        ("--directory", "--directory", "same"),
+        ("--directory", "--directory", "future-case"),
+        ("--directory", "--video-directory", "alias-parent"),
+        ("--directory", "--video-directory", "parent"),
+        ("--screenshot-directory", "--directory", "child"),
+        ("--live-photo-directory", "--live-photo-directory", "same"),
+        ("--video-directory", "--screenshot-directory", "alias"),
+    ],
+)
+@pytest.mark.parametrize("sync_first", [True, False])
+def test_cli_rejects_shared_sync_destinations_before_download(
+    tmp_path: Path, first_option: str, second_option: str, relation: str, sync_first: bool
+) -> None:
+    common = tmp_path / "common"
+    common.mkdir()
+    first = common / "nested" if relation == "child" else common
+    second = common / "nested" if relation == "parent" else common
+    if relation == "future-case":
+        first = common / "Family"
+        second = common / "FAMILY" / "nested"
+    if relation == "alias-parent":
+        real = tmp_path / "elsewhere" / "child"
+        real.mkdir(parents=True)
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        second = alias / ".." / common.name
+    if relation == "alias":
+        second = tmp_path / "alias"
+        second.symlink_to(common, target_is_directory=True)
+    args: list[str] = []
+    for user, option, path, sync in (
+        ("one", first_option, first, sync_first),
+        ("two", second_option, second, not sync_first),
+    ):
+        args.extend(["--username", user + "@example.com"])
+        if option != "--directory":
+            args.extend(["--directory", str(tmp_path / user)])
+        args.extend([option, str(path)])
+        if sync:
+            args.append("--auto-delete")
+    with mock.patch("icloudpd.cli.run_with_configs") as start:
+        result = run_main(args)
+    assert result.exit_code == 2
+    assert "non-overlapping destinations" in result.output
+    start.assert_not_called()
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_cli_accepts_independent_sync_roots_and_shared_copy_roots(
+    tmp_path: Path, sync: bool
+) -> None:
+    first = tmp_path / "one"
+    second = tmp_path / "two" if sync else first
+    args = [
+        "--username",
+        "one@example.com",
+        "--directory",
+        str(first),
+        "--live-photo-directory",
+        str(first / "live"),
+    ]
+    if sync:
+        args.append("--auto-delete")
+    args.extend(["--username", "two@example.com", "--directory", str(second)])
+    with mock.patch("icloudpd.cli.run_with_configs", return_value=0) as start:
+        assert run_main(args).exit_code == 0
+    start.assert_called_once()

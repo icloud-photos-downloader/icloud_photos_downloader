@@ -57,8 +57,13 @@ def autodelete_photos(
             continue
         try:
             ordered_paths = sorted(paths)
-            if not all(manifest.matches_file(asset_id, path) for path in ordered_paths):
-                logger.warning("Keeping changed or missing files for asset %s", asset_id)
+            failed_path = next(
+                (path for path in ordered_paths if not manifest.matches_file(asset_id, path)), None
+            )
+            if failed_path is not None:
+                logger.warning(
+                    "Keeping asset %s: changed or missing file %s", asset_id, failed_path
+                )
                 continue
         except (OSError, ValueError):
             logger.exception("Could not verify manifest files for %s", asset_id)

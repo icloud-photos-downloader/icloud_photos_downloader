@@ -9,6 +9,7 @@ import os
 import plistlib
 import zlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, NamedTuple, TypeVar
 from xml.etree import ElementTree
 
@@ -41,6 +42,7 @@ def generate_xmp_file(
     asset_record: dict[str, Any],
     dry_run: bool,
     version_size: AssetVersionSize,
+    write_content: Callable[[bytes], None] | None = None,
 ) -> bytes | None:
     """Return the exact bytes written, or None when the sidecar was left alone."""
     sidecar_path: str = download_path + ".xmp"
@@ -87,8 +89,10 @@ def generate_xmp_file(
                 content: bytes = ElementTree.tostring(
                     xml_doc, encoding="utf-8", xml_declaration=True
                 )
-                with open(sidecar_path, "wb") as f:
-                    f.write(content)
+                if write_content is None:
+                    Path(sidecar_path).write_bytes(content)
+                else:
+                    write_content(content)
                 return content
         except Exception as e:
             logger.warning(f"Could not write XMP sidecar {sidecar_path}: {e}")

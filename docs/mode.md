@@ -40,19 +40,26 @@ The scan includes hidden assets and retains originals they still reference.
 **After upgrading**, the first complete run records a baseline and deletes
 nothing. It reads and hashes the existing mirror files matched to active assets,
 including large videos. Allow extra time for this run. Files belonging to assets
-already deleted before the baseline are outside its coverage.
+already deleted from iCloud before the baseline stay on disk if a local copy exists.
+The upgrade cannot restore a local file deleted by an earlier version.
 
 Runs using [`--recent`](recent-parameter), [`--until-found`](until-found-parameter),
 [`--album`](album-parameter), the date filters, `--skip-photos`, `--skip-videos`,
 `--skip-screenshots` or `--exclude-filename` keep downloading and skip cleanup
-with a warning. This also applies to cron jobs using `--recent`.
+with a warning. Remove the filter from a scheduled Sync run to resume cleanup.
 Filtered or incomplete scans leave the deletion history unchanged.
 With [`--dry-run`](dry-run-parameter), eligible deletions are only logged.
 
 The baseline belongs to one account, iCloud library, time zone and output
-configuration, including sizes and destination directories. To reset it after
-changing settings, stop icloudpd and move `.icloudpd-autodelete.json` out of
-the download directory. The next complete run records a new baseline.
+configuration. Changing a size or a Live Photo, screenshot or video destination
+disables cleanup until you stop icloudpd and move `.icloudpd-autodelete.json`
+out of the main download directory. The next complete run records a new baseline.
+
+Give each configuration its own directories, including all alternate destinations.
+A multi-user command with Sync rejects shared or nested destinations before downloading.
+Keep separate commands on disjoint directory trees too. Their manifests cannot
+see one another's file ownership. If another Sync run already holds a destination
+lock, the affected run exits with code 1 before downloading for that configuration.
 
 ```sh
 icloudpd --directory /data/photos --username my@email.address --auto-delete
