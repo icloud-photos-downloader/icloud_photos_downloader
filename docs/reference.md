@@ -93,8 +93,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Moves unchanged, tracked local downloads out of the active mirror when their photos disappear from
     the selected shared library, including photos moved to a participant's
-    personal library without entering Recently Deleted. This is separate from
-    `--auto-delete`, whose behavior is unchanged.
+    personal library without entering Recently Deleted. Sync mode with
+    `--auto-delete` requires confirmation in Recently Deleted.
 
     ```{versionadded} 1.33.0
     ```
@@ -601,42 +601,50 @@ code 2 without doing anything. The rejected combinations are listed with each op
     Deleted. The first run only initializes the safety manifest.
 
     With `--recent`, `--until-found`, `--album`, `--skip-created-before`,
-    `--skip-created-after`, `--skip-photos` or `--skip-videos`, downloads continue
-    with a warning and auto-delete is skipped. These runs do not advance the
-    manifest's complete-scan history. Print-only runs also leave the manifest unchanged.
-    Failed downloads, cancellation and empty or incomplete inventories prevent
-    deletion and manifest updates. A fresh inventory includes hidden photos and
-    retains originals still referenced by another asset.
+    `--skip-created-after`, `--skip-photos`, `--skip-videos`, `--skip-screenshots`
+    or `--exclude-filename`, downloads continue with a warning and auto-delete is
+    skipped. Filtered, print-only, cancelled, empty or incomplete scans do not
+    advance the manifest's complete-scan history or delete files. An asset whose
+    download fails or whose requested size is unavailable still counts as active
+    when iCloud lists it. A fresh inventory includes hidden photos and retains
+    originals still referenced by another asset.
 
     Tracking is stored in `.icloudpd-autodelete.json` in the download directory,
     alongside the independent `.icloudpd-prune.json` snapshot. Both use the same
     `scope` (account, domain, library, time zone and output settings) and `files`
-    format: asset ID → relative path → size and SHA-256. The auto-delete manifest
-    also stores `generation` and `previous_active_ids` for the two-scan rule.
+    format: asset ID → path → size and SHA-256. Paths under the main destination
+    are relative. Sync can also track files in explicitly configured external
+    Live Photo, screenshot or video directories. The auto-delete manifest
+    stores complete-scan history for the two-scan rule.
     The manifests remain separate because auto-delete requires Recently Deleted,
     whereas orphan pruning handles assets disappearing from a shared library.
 
     Use a dedicated destination for each account, library and output configuration.
     A mismatched or unreadable manifest warns and disables auto-delete while
-    downloads continue. The manifest is replaced atomically, with private file
-    permissions. `--dry-run` leaves it and the tracked files unchanged.
+    downloads continue. To start over after a scope change, stop icloudpd and
+    move `.icloudpd-autodelete.json` out of the download directory. The next complete
+    run only builds a new baseline. The manifest is replaced atomically.
+    A lock in each configured destination prevents overlapping auto-delete runs
+    from writing there at the same time. `--dry-run` leaves the manifest and tracked
+    files unchanged.
 
     SHA-256 is calculated when a file is first tracked, including already present
     files matched to current assets, and again before deletion. This adds a full-file
     read at those points, especially noticeable for large videos or the initial scan.
-    Subsequent scans do not refresh existing fingerprints from local edits.
-    If any tracked member of an asset changed, is missing or has an unsafe path,
-    its media, Live Photo video and sidecars are preserved together. Shared paths
-    are never deleted while ownership is ambiguous.
+    A successful icloudpd rewrite of an unchanged tracked XMP sidecar refreshes
+    its fingerprint. An externally modified tracked sidecar keeps its old
+    fingerprint and is left alone. Filtered runs with `--auto-delete` can create
+    sidecars for new files and leave existing sidecars untouched. If any tracked
+    member of an asset changed, is unexpectedly missing or has an unsafe path,
+    its remaining files are kept.
+    Unfinished deletions are reconciled on the next complete run, still subject
+    to the two-scan and Recently Deleted checks.
     Ownership checks also compare filesystem identities, so case variants,
     equivalent Unicode names and hard links to a file owned by another asset
-    preserve the whole asset. These identities are read from current filesystem
-    metadata before cleanup; they are not persisted in the manifest.
-
-    Manifests from earlier development versions in the cookie directory are not
-    imported, modified or removed. The new manifest starts with a baseline-only run.
-    Files belonging to already deleted assets that are known only to an old manifest
-    remain untracked and are preserved; paths are never guessed from filenames.
+    preserve the whole asset. Entries whose files are all gone are removed from
+    the manifest. Other stale entries expire after 30 consecutive complete scans
+    of absence. Expiry only removes tracking records and preserves sharing
+    protections on remaining entries.
 
     Can't be combined with [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) or
     [`--delete-after-download`](delete-after-download-parameter) (exit code 2): the assets they

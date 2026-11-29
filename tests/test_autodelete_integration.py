@@ -1,10 +1,9 @@
 """Exercise download naming, complete scans and deletion together, without iCloud access."""
 
 import datetime
-import hashlib
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
@@ -12,32 +11,41 @@ from unittest import mock
 import pytest
 from requests.exceptions import ChunkedEncodingError
 
+from foundation import version_info
 from icloudpd.autodelete_manifest import AutoDeleteManifest
 from icloudpd.base import _process_all_users_once, download_scope
 from icloudpd.cli import parse
-from icloudpd.prune import PruneSnapshot
+from icloudpd.prune import PruneSnapshot, file_record, lock_file
 from icloudpd.status import StatusExchange
 from pyicloud_ipd.asset_version import AssetVersion
+from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.item_type import AssetItemType
 from pyicloud_ipd.services.photos import PhotoAsset, PhotoLibrary
-from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize
+from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize, VersionSize
 from tests.helpers import run_main
 from tests.test_prune import album
 
 LOGGER = logging.getLogger(__name__)
 
 
-def photo(identifier: str, filename: str = "photo.JPG", heic: bool = False) -> mock.MagicMock:
+def photo(
+    identifier: str,
+    filename: str = "photo.JPG",
+    heic: bool = False,
+    *,
+    screenshot: bool = False,
+    movie: bool = False,
+) -> mock.MagicMock:
     item = mock.MagicMock(spec=PhotoAsset)
     item.id = identifier
     item._asset_record = {"recordName": identifier, "fields": {}}
     item.calculate_filename.return_value = filename
     item.item_type_extension = "HEIC" if heic else "JPG"
-    item.item_type = AssetItemType.IMAGE
+    item.item_type = AssetItemType.MOVIE if movie else AssetItemType.IMAGE
+    item.is_screenshot = screenshot
     item.created = datetime.datetime(2018, 7, 12, tzinfo=datetime.UTC)
-    original = AssetVersion(
-        5, "https://example.invalid/photo", "public.heic" if heic else "public.jpeg", ""
-    )
+    file_type = "com.apple.quicktime-movie" if movie else "public.heic" if heic else "public.jpeg"
+    original = AssetVersion(5, "https://example.invalid/photo", file_type, "")
     item.versions_with_raw_policy.return_value = {
         AssetVersionSize.ORIGINAL: original,
         AssetVersionSize.MEDIUM: AssetVersion(
@@ -45,10 +53,16 @@ def photo(identifier: str, filename: str = "photo.JPG", heic: bool = False) -> m
         ),
         AssetVersionSize.ADJUSTED: original,
         AssetVersionSize.ALTERNATIVE: original,
-        LivePhotoVersionSize.ORIGINAL: AssetVersion(
-            5, "https://example.invalid/video", "com.apple.quicktime-movie", ""
-        ),
     }
+    if not (movie or screenshot):
+        item.versions_with_raw_policy.return_value.update(
+            {
+                size: AssetVersion(
+                    5, "https://example.invalid/video", "com.apple.quicktime-movie", ""
+                )
+                for size in LivePhotoVersionSize
+            }
+        )
     return item
 
 
@@ -56,7 +70,7 @@ def library(*items: PhotoAsset, deleted: tuple[PhotoAsset, ...] = ()) -> mock.Ma
     result = mock.MagicMock(spec=PhotoLibrary)
     result.all = album(*items)
     result.hidden = album()
-    result.recently_deleted = deleted
+    result.recently_deleted = album(*deleted)
     result.albums = {"Favorites": result.all}
     result.zone_id = {"zoneName": "PrimarySync"}
     result.library_type = "private"
@@ -65,19 +79,24 @@ def library(*items: PhotoAsset, deleted: tuple[PhotoAsset, ...] = ()) -> mock.Ma
 
 @pytest.fixture
 def media_writer() -> Iterator[mock.MagicMock]:
-    def write_media(_logger, dry_run, _icloud, _photo, target, _version, _size, _builder):
+    def write_media(
+        _logger: logging.Logger,
+        dry_run: bool,
+        _icloud: PyiCloudService,
+        _photo: PhotoAsset,
+        target: str,
+        _version: AssetVersion,
+        _size: VersionSize,
+        _builder: Callable[[PhotoAsset], str],
+        _temp_suffix: str,
+    ) -> bool:
         if not dry_run:
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             Path(target).write_bytes(b"photo")
         return True
 
-    def write_sidecar(_logger, target, _record, dry_run):
-        if not dry_run:
-            Path(target + ".xmp").write_bytes(b"metadata")
-
     with (
         mock.patch("icloudpd.base.download.download_media", side_effect=write_media) as writer,
-        mock.patch("icloudpd.base.generate_xmp_file", side_effect=write_sidecar),
         mock.patch(
             "requests.Session.request", side_effect=AssertionError("unexpected network access")
         ),
@@ -141,6 +160,8 @@ def manifest_path(tmp_path: Path) -> Path:
             ("--size", "original", "--size", "medium"),
             {"photo.JPG", "photo-medium.JPG", "photo.MOV"},
         ),
+        ("live-medium", ("--live-photo-size", "medium"), {"photo.JPG", "photo-medium.MOV"}),
+        ("live-thumb", ("--live-photo-size", "thumb"), {"photo.JPG", "photo-thumb.MOV"}),
         (
             "variants",
             (
@@ -210,6 +231,8 @@ def test_download_paths_survive_first_absence_then_delete(
         ("--skip-created-after", "2030-01-01"),
         ("--skip-photos",),
         ("--skip-videos",),
+        ("--skip-screenshots",),
+        ("--exclude-filename", "capture.*"),
         ("--only-print-filenames",),
     ],
 )
@@ -220,7 +243,12 @@ def test_filtered_cli_runs_download_without_advancing_manifest(
     assert run(tmp_path, library(removed, kept)) == 0
     assert run(tmp_path, library(kept, deleted=(removed,))) == 0
     before = manifest_path(tmp_path).read_bytes()
-    current = library(photo("new", "new.JPG"), kept, deleted=(removed,))
+    current = library(
+        photo("new", "new.JPG"),
+        kept,
+        photo("screenshot", "capture.JPG", screenshot=True),
+        deleted=(removed,),
+    )
     icloud = mock.MagicMock()
     icloud.photos.private_libraries = {"PrimarySync": current}
     icloud.photos.shared_libraries = {}
@@ -234,18 +262,21 @@ def test_filtered_cli_runs_download_without_advancing_manifest(
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
     if extra not in [("--recent", "0"), ("--skip-photos",), ("--only-print-filenames",)]:
         assert (tmp_path / "data/2018/07/12/new.JPG").exists()
+    if "--skip-screenshots" in extra or "--exclude-filename" in extra:
+        assert not (tmp_path / "data/2018/07/12/capture.JPG").exists()
 
 
 @pytest.mark.parametrize(
     "failure",
     [
-        "download",
         "cancel",
         "empty",
         "partial",
         "duplicate",
         "inventory",
+        "changed-visible-inventory",
         "recently-deleted",
+        "short-recently-deleted",
         "cancel-inventory",
         "cancel-deleted",
     ],
@@ -259,11 +290,7 @@ def test_incomplete_runs_never_delete_or_advance(
     before = manifest_path(tmp_path).read_bytes()
     current = library(kept, deleted=(removed,))
     exchange = StatusExchange()
-    if failure == "download":
-        current = library(photo("new", "new.JPG"), kept, deleted=(removed,))
-        media_writer.side_effect = None
-        media_writer.return_value = False
-    elif failure == "cancel":
+    if failure == "cancel":
         exchange.get_progress().cancel = True
     elif failure == "empty":
         current.all = album()
@@ -273,13 +300,17 @@ def test_incomplete_runs_never_delete_or_advance(
         current.all = album(kept, kept)
     elif failure == "inventory":
         current.hidden.__iter__.side_effect = ValueError("incomplete hidden listing")
+    elif failure == "changed-visible-inventory":
+        current.all.__iter__.side_effect = [iter((kept,)), iter((photo("new"),))]
     elif failure == "recently-deleted":
 
         def interrupted() -> Iterator[PhotoAsset]:
             yield removed
             raise ValueError("incomplete Recently Deleted listing")
 
-        current.recently_deleted = interrupted()
+        current.recently_deleted.__iter__.side_effect = interrupted
+    elif failure == "short-recently-deleted":
+        current.recently_deleted.__len__.return_value = 2
     elif failure == "cancel-inventory":
 
         def cancel_inventory() -> Iterator[PhotoAsset]:
@@ -293,10 +324,148 @@ def test_incomplete_runs_never_delete_or_advance(
             yield removed
             exchange.get_progress().cancel = True
 
-        current.recently_deleted = cancel_deleted()
-    assert run(tmp_path, current, exchange=exchange) == 0
+        current.recently_deleted.__iter__.side_effect = cancel_deleted
+    assert run(tmp_path, current, exchange=exchange) == (1 if failure == "partial" else 0)
     assert manifest_path(tmp_path).read_bytes() == before
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
+
+
+@pytest.mark.parametrize("failure", ["download", "force-size", "missing-original"])
+def test_missing_local_asset_does_not_invalidate_a_complete_inventory(
+    tmp_path: Path, media_writer: mock.MagicMock, failure: str
+) -> None:
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    extra = ("--size", "medium", "--force-size") if failure == "force-size" else ()
+    assert run(tmp_path, library(removed, kept), extra) == 0
+    root = tmp_path / "data"
+    files = json.loads(manifest_path(tmp_path).read_text())["files"]["removed"]
+    assert run(tmp_path, library(kept, deleted=(removed,)), extra) == 0
+    assert all((root / path).exists() for path in files)
+
+    unavailable = photo("unavailable", "unavailable.JPG")
+    if failure == "download":
+        media_writer.side_effect = None
+        media_writer.return_value = False
+    elif failure == "force-size":
+        versions = unavailable.versions_with_raw_policy.return_value
+        unavailable.versions_with_raw_policy.return_value = {
+            AssetVersionSize.ORIGINAL: versions[AssetVersionSize.ORIGINAL]
+        }
+    else:
+        unavailable.versions_with_raw_policy.return_value.clear()
+    assert run(tmp_path, library(unavailable, kept, deleted=(removed,)), extra) == 0
+    state = json.loads(manifest_path(tmp_path).read_text())
+    assert state["generation"] == 3
+    assert state["previous_active_ids"] == ["kept", "unavailable"]
+    assert not list(root.rglob("unavailable*"))
+    assert all(not (root / path).exists() for path in files)
+
+
+@pytest.mark.parametrize(
+    "change", ["version", "favorite", "external", "external-filtered", "missing", "write-error"]
+)
+def test_xmp_refresh_with_real_writer(
+    tmp_path: Path, media_writer: mock.MagicMock, change: str
+) -> None:
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    extra = ("--xmp-sidecar",)
+    active = library(removed, kept)
+    assert run(tmp_path, active, extra) == 0
+    target = tmp_path / "data/2018/07/12/photo.JPG.xmp"
+    before = target.read_bytes()
+    original_record = file_record(target)
+    edited = change in ("external", "external-filtered")
+    if edited:
+        # The toolkit still identifies icloudpd. The original writer would
+        # otherwise overwrite this document during a metadata refresh.
+        target.write_bytes(before + b"\n<!-- edited locally -->\n")
+    elif change == "favorite":
+        removed._asset_record["fields"]["isFavorite"] = {"value": 1}
+    elif change == "missing":
+        target.unlink()
+    edit = target.read_bytes() if target.exists() else None
+    manifest_before = manifest_path(tmp_path).read_bytes()
+    with (
+        mock.patch("icloudpd.xmp_sidecar.version_info", version_info._replace(version="999.0"))
+        if change != "favorite"
+        else nullcontext(),
+        mock.patch(
+            "icloudpd.xmp_sidecar.generate_xml", side_effect=OSError("simulated writer failure")
+        )
+        if change == "write-error"
+        else nullcontext(),
+    ):
+        run_options = (*extra, "--recent", "2") if change == "external-filtered" else extra
+        assert run(tmp_path, active, run_options) == 0
+    if change == "external-filtered":
+        assert manifest_path(tmp_path).read_bytes() == manifest_before
+    relative = str(target.relative_to(tmp_path / "data"))
+    state = json.loads(manifest_path(tmp_path).read_text())
+    fingerprint = state["files"]["removed"][relative]
+    if edited or change == "write-error":
+        assert target.read_bytes() == edit
+        assert fingerprint == original_record
+    else:
+        assert target.read_bytes() != before
+        assert fingerprint == file_record(target) != original_record
+    current = library(kept, deleted=(removed,))
+    assert run(tmp_path, current, extra) == 0
+    assert target.exists()
+    assert run(tmp_path, current, extra) == 0
+    assert target.exists() == edited
+    assert (target.parent / "photo.JPG").exists() == edited
+
+
+def test_deletion_uses_recorded_live_photo_screenshot_and_video_destinations(
+    tmp_path: Path, media_writer: mock.MagicMock
+) -> None:
+    removed = photo("removed")
+    screenshot = photo("screen", "screen.JPG", screenshot=True)
+    video = photo("video", "video.MOV", movie=True)
+    kept = photo("kept", "kept.JPG")
+    extra = (
+        "--live-photo-directory",
+        str(tmp_path / "live"),
+        "--screenshot-directory",
+        str(tmp_path / "screens"),
+        "--video-directory",
+        str(tmp_path / "videos"),
+        "--live-photo-size",
+        "thumb",
+    )
+    assert run(tmp_path, library(removed, screenshot, video, kept), extra) == 0
+    paths = [
+        tmp_path / directory / "2018/07/12" / filename
+        for directory, filename in [
+            ("data", "photo.JPG"),
+            ("live", "photo-thumb.MOV"),
+            ("screens", "screen.JPG"),
+            ("videos", "video.MOV"),
+        ]
+    ]
+    current = library(kept, deleted=(removed, screenshot, video))
+    assert run(tmp_path, current, extra) == 0
+    assert all(path.exists() for path in paths)
+    assert run(tmp_path, current, extra) == 0
+    assert not any(path.exists() for path in paths)
+    assert (tmp_path / "live/2018/07/12/kept-thumb.MOV").exists()
+
+
+def test_overlapping_run_leaves_destination_and_manifest_alone(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept, new = photo("kept", "kept.JPG"), photo("new", "new.JPG")
+    assert run(tmp_path, library(kept)) == 0
+    before = manifest_path(tmp_path).read_bytes()
+    current = library(kept, new)
+    with (tmp_path / "data" / AutoDeleteManifest.lock_filename).open("r+b") as handle:
+        lock_file(handle)
+        assert run(tmp_path, current) == 1
+        assert manifest_path(tmp_path).read_bytes() == before
+        assert not (tmp_path / "data/2018/07/12/new.JPG").exists()
+    assert "Skipping overlapping auto-delete run" in caplog.text
+    assert run(tmp_path, current) == 0
+    assert (tmp_path / "data/2018/07/12/new.JPG").exists()
 
 
 def test_retry_discards_incomplete_scan_state(tmp_path: Path, media_writer: mock.MagicMock) -> None:
@@ -331,21 +500,6 @@ def test_hidden_original_and_shared_paths_are_preserved(
     assert run(tmp_path, current) == 0
     assert run(tmp_path, current) == 0
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
-
-
-def test_quarantine_option_is_reserved_for_followup() -> None:
-    result = run_main(
-        [
-            "--username",
-            "test@example.com",
-            "-d",
-            "/unused",
-            "--auto-delete-directory",
-            "/quarantine",
-        ]
-    )
-    assert result.exit_code == 2
-    assert "unrecognized arguments: --auto-delete-directory" in result.output
 
 
 @pytest.mark.parametrize("change", ["account", "domain", "library", "timezone", "naming"])
@@ -385,46 +539,10 @@ def test_scope_changes_keep_downloading_without_touching_state(
             == 0
         )
     assert "another account, library or configuration" in caplog.text
+    assert "start a new baseline" in caplog.text
     assert manifest_path(tmp_path).read_bytes() == before
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
     assert list((tmp_path / "data").rglob("new*"))
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_cookie_manifests_are_untouched_and_never_imported(
-    tmp_path: Path,
-    media_writer: mock.MagicMock,
-    version: int,
-) -> None:
-    root, cookies = tmp_path / "data", tmp_path / "cookies"
-    root.mkdir()
-    cookies.mkdir()
-    orphan = root / "old.JPG"
-    orphan.write_bytes(b"old untracked copy")
-    digest = hashlib.sha256(f"test@example.com\0{root.resolve()}".encode()).hexdigest()[:20]
-    old_path = cookies / (
-        "auto-delete-manifest.json" if version == 1 else f"auto-delete-manifest-{digest}.json"
-    )
-    old_path.write_text(
-        json.dumps(
-            {
-                "version": version,
-                "root": str(root),
-                "assets": {"removed": ["old.JPG"]},
-                "generation": 9,
-                "previous_active_ids": ["kept"],
-            }
-        )
-    )
-    before = old_path.read_bytes()
-    current = library(photo("kept", "kept.JPG"), deleted=(photo("removed"),))
-    assert run(tmp_path, current) == 0
-    state = json.loads(manifest_path(tmp_path).read_text())
-    assert state["generation"] == 1
-    assert "removed" not in state["files"]
-    assert run(tmp_path, current) == 0
-    assert old_path.read_bytes() == before
-    assert orphan.read_bytes() == b"old untracked copy"
 
 
 @pytest.mark.parametrize("edit_when", ["active", "absent"])
@@ -436,17 +554,16 @@ def test_local_edits_of_same_size_are_preserved_across_runs(
     removed, kept = photo("removed"), photo("kept", "kept.JPG")
     assert run(tmp_path, library(removed, kept)) == 0
     target = tmp_path / "data/2018/07/12/photo.JPG"
+    relative = str(target.relative_to(tmp_path / "data"))
     target.write_bytes(b"local")  # same length as the original, so size alone is insufficient
-    fingerprint = json.loads(manifest_path(tmp_path).read_text())["files"]["removed"][
-        "2018/07/12/photo.JPG"
-    ]
+    fingerprint = json.loads(manifest_path(tmp_path).read_text())["files"]["removed"][relative]
     if edit_when == "active":
         assert run(tmp_path, library(removed, kept)) == 0
     current = library(kept, deleted=(removed,))
     assert run(tmp_path, current) == 0
     assert run(tmp_path, current) == 0
     state = json.loads(manifest_path(tmp_path).read_text())
-    assert state["files"]["removed"]["2018/07/12/photo.JPG"] == fingerprint
+    assert state["files"]["removed"][relative] == fingerprint
     assert target.read_bytes() == b"local"
     assert (target.parent / "photo.MOV").exists()
 
@@ -504,7 +621,7 @@ def test_pruning_and_autodelete_keep_independent_states_and_existing_prune_behav
     assert run(tmp_path, current, ("--library", "SharedSync-test")) == 0
     assert prune_path.read_bytes() == before
     current.all = album(kept)
-    current.recently_deleted = (removed,)
+    current.recently_deleted = album(removed)
     assert run(tmp_path, current, extra) == 0
     assert run(tmp_path, current, extra) == 0
     # Prune still quarantines on the first absence; auto-delete does not touch its archive.

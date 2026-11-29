@@ -36,42 +36,58 @@ def autodelete_photos(
     logger.info("Processing manifest-owned files found in 'Recently Deleted'...")
     # Finish reading Recently Deleted before acting: an interrupted listing must
     # not delete a prefix of the returned assets.
-    recently_deleted = list(library_object.recently_deleted)
+    album = library_object.recently_deleted
+    expected_count = len(album)
+    recently_deleted = list(iter(album))
+    if (
+        len(recently_deleted) != expected_count
+        or len({media._asset_record["recordName"] for media in recently_deleted}) != expected_count
+        or len(album) != expected_count
+    ):
+        raise ValueError("incomplete or changing Recently Deleted listing")
     if cancelled is not None and cancelled():
         raise ValueError("auto-delete was cancelled")
     manifest.invalidate_ownership()
-    for media in recently_deleted:
-        asset_id = str(media.id)
+    manifest.reconcile_missing()
+    plan: dict[str, list[str]] = {}
+    for asset_id in dict.fromkeys(media.id for media in recently_deleted):
         paths = manifest.paths_for_deleted(asset_id)
         if not paths:
             logger.info("Skipping Recently Deleted asset %s: not safely eligible", asset_id)
             continue
         try:
-            # Preflight the whole asset: preserve media and sidecars together if any
-            # member changed locally, disappeared or became unsafe.
-            if not all(manifest.matches_file(asset_id, path) for path in sorted(paths)):
+            ordered_paths = sorted(paths)
+            if not all(manifest.matches_file(asset_id, path) for path in ordered_paths):
                 logger.warning("Keeping changed or missing files for asset %s", asset_id)
                 continue
         except (OSError, ValueError):
             logger.exception("Could not verify manifest files for %s", asset_id)
             continue
+        plan[asset_id] = ordered_paths
+
+    if cancelled is not None and cancelled():
+        raise ValueError("auto-delete was cancelled")
+    if not dry_run:
+        manifest.mark_deletions_pending(plan)
+    for asset_id, ordered_paths in plan.items():
         logger.info(
             "Auto-delete asset %s from manifest generation %s: %s eligible path(s)",
             asset_id,
             manifest.generation,
-            len(paths),
+            len(ordered_paths),
         )
-        complete = True
-        for path in sorted(paths):
+        for path in ordered_paths:
             if cancelled is not None and cancelled():
                 raise ValueError("auto-delete was cancelled")
             try:
-                # Recheck path safety immediately before the action (without rehashing).
-                if path not in manifest.paths_for_deleted(asset_id):
+                if path not in manifest.paths_for_deleted(asset_id) or not manifest.matches_file(
+                    asset_id, path
+                ):
                     raise ValueError("manifest path is no longer safely eligible")
-                (delete_file_dry_run if dry_run else delete_file)(logger, path)
+                if not (delete_file_dry_run if dry_run else delete_file)(logger, path):
+                    break
+                if not dry_run:
+                    manifest.record_deleted_path(asset_id, path)
             except (OSError, ValueError):
                 logger.exception("Could not process manifest path for %s: %s", asset_id, path)
-                complete = False
-        if complete and not dry_run:
-            manifest.forget(asset_id)
+                break

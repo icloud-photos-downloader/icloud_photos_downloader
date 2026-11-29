@@ -34,11 +34,25 @@ icloudpd tracks the exact downloaded paths by iCloud asset ID in
 
 A local file is eligible only when its ID is absent from two consecutive complete
 active-library scans and is still in "Recently Deleted" in the selected iCloud
-library. The first scan records the baseline. Locally modified files and files
-shared by several asset IDs are kept.
+library. Locally modified files and files shared by several asset IDs are kept.
+The scan includes hidden assets and retains originals they still reference.
 
-Filtered or incomplete runs leave the deletion history unchanged. With
-[`--dry-run`](dry-run-parameter), eligible deletions are only logged.
+**After upgrading**, the first complete run records a baseline and deletes
+nothing. It reads and hashes the existing mirror files matched to active assets,
+including large videos. Allow extra time for this run. Files belonging to assets
+already deleted before the baseline are outside its coverage.
+
+Runs using [`--recent`](recent-parameter), [`--until-found`](until-found-parameter),
+[`--album`](album-parameter), the date filters, `--skip-photos`, `--skip-videos`,
+`--skip-screenshots` or `--exclude-filename` keep downloading and skip cleanup
+with a warning. This also applies to cron jobs using `--recent`.
+Filtered or incomplete scans leave the deletion history unchanged.
+With [`--dry-run`](dry-run-parameter), eligible deletions are only logged.
+
+The baseline belongs to one account, iCloud library, time zone and output
+configuration, including sizes and destination directories. To reset it after
+changing settings, stop icloudpd and move `.icloudpd-autodelete.json` out of
+the download directory. The next complete run records a new baseline.
 
 ```sh
 icloudpd --directory /data/photos --username my@email.address --auto-delete

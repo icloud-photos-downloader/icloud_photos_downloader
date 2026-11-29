@@ -3,20 +3,23 @@ import logging
 import os
 import unicodedata
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from icloudpd.autodelete import autodelete_photos
+from icloudpd.autodelete import autodelete_photos, delete_file
 from icloudpd.autodelete_manifest import AutoDeleteManifest
 from icloudpd.prune import PruneSnapshot, file_record
+from pyicloud_ipd.services.photos import PhotoAsset, PhotoLibrary
 
 SCOPE = "test-scope"
 
 
 def _autodelete(manifest: AutoDeleteManifest, *asset_ids: str, dry_run: bool = False) -> None:
-    library = SimpleNamespace(recently_deleted=[SimpleNamespace(id=key) for key in asset_ids])
+    library = mock.MagicMock(spec=PhotoLibrary)
+    library.recently_deleted = [
+        PhotoAsset({"recordName": key}, {"recordName": key}) for key in asset_ids
+    ]
     autodelete_photos(logging.getLogger(__name__), dry_run, library, manifest)
 
 
@@ -307,7 +310,8 @@ def test_empty_scan_cannot_delete_before_generation_validation(tmp_path: Path) -
 def test_manifest_is_private_atomic_and_beside_prune(tmp_path: Path) -> None:
     manifest = _baseline(tmp_path)
     assert manifest.path == tmp_path / ".icloudpd-autodelete.json"
-    assert manifest.path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert manifest.path.stat().st_mode & 0o777 == 0o600
     assert not list(tmp_path.glob(".icloudpd-autodelete.*.part"))
     before = manifest.path.read_bytes()
     with (
@@ -395,3 +399,101 @@ def test_media_sidecar_and_live_photo_delete_as_one_asset(tmp_path: Path) -> Non
     _autodelete(manifest, "removed")
     assert all(not target.exists() for target in targets)
     assert "removed" not in manifest.files
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_partial_deletion_is_reconciled_on_the_next_complete_pass(
+    tmp_path: Path,
+    interrupted: bool,
+) -> None:
+    manifest = _eligible(tmp_path)
+    media = tmp_path / "removed.jpg"
+    sidecar = tmp_path / "removed.jpg.xmp"
+    sidecar.write_bytes(b"sidecar")
+    manifest.record_active("removed", [str(sidecar)])
+    manifest.active_ids = {"kept"}
+
+    def fail_during_delete(logger: logging.Logger, path: str) -> bool:
+        if interrupted:
+            delete_file(logger, path)
+            raise KeyboardInterrupt
+        if Path(path) == sidecar:
+            raise PermissionError("simulated unlink failure")
+        return delete_file(logger, path)
+
+    with mock.patch("icloudpd.autodelete.delete_file", side_effect=fail_during_delete):
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                _autodelete(manifest, "removed")
+        else:
+            _autodelete(manifest, "removed")
+            assert set(manifest.files["removed"]) == {sidecar.name}
+            manifest.commit_generation()
+            manifest.save()
+    assert not media.exists()
+    assert sidecar.exists()
+    restored = AutoDeleteManifest.load(tmp_path, SCOPE)
+    assert restored.pending_deletions == {"removed"}
+    assert restored.generation == (2 if interrupted else 3)
+    restored.record_active("kept", [])
+    _autodelete(restored, "removed")
+    assert not sidecar.exists()
+    assert "removed" not in restored.files
+    assert not restored.pending_deletions
+
+
+def test_manifest_checkpoint_failure_prevents_unlink(tmp_path: Path) -> None:
+    manifest = _eligible(tmp_path)
+    with (
+        mock.patch.object(manifest, "save", side_effect=OSError("cannot persist deletion plan")),
+        pytest.raises(OSError, match="cannot persist deletion plan"),
+    ):
+        _autodelete(manifest, "removed")
+    assert (tmp_path / "removed.jpg").exists()
+
+
+def test_all_missing_paths_are_forgotten_without_recently_deleted(tmp_path: Path) -> None:
+    manifest = _eligible(tmp_path)
+    (tmp_path / "removed.jpg").unlink()
+    _autodelete(manifest)
+    manifest.commit_generation()
+    manifest.save()
+    restored = AutoDeleteManifest.load(tmp_path, SCOPE)
+    assert "removed" not in restored.files
+    assert "removed" not in restored.absent_since
+
+
+@pytest.mark.parametrize("alias", ["same-path", "hardlink"])
+def test_expiry_cannot_turn_shared_files_into_a_deletion_candidate(
+    tmp_path: Path,
+    alias: str,
+) -> None:
+    manifest = AutoDeleteManifest(tmp_path, SCOPE)
+    shared = tmp_path / "shared.jpg"
+    shared.write_bytes(b"shared")
+    survivor = tmp_path / "alias.jpg" if alias == "hardlink" else shared
+    if alias == "hardlink":
+        survivor.hardlink_to(shared)
+    manifest.record_active("stale", [str(shared)])
+    manifest.record_active("later-deleted", [str(survivor)])
+    manifest.record_active("kept", [])
+    manifest.commit_generation()
+    manifest.save()
+    for count in range(1, AutoDeleteManifest.retention_generations + 1):
+        manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+        manifest.record_active("later-deleted", [str(survivor)])
+        manifest.record_active("kept", [])
+        _autodelete(manifest)
+        manifest.commit_generation()
+        manifest.save()
+        assert ("stale" in manifest.files) == (count < AutoDeleteManifest.retention_generations)
+        assert shared.exists()
+
+    for _ in range(2):
+        manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+        manifest.record_active("kept", [])
+        _autodelete(manifest, "stale", "later-deleted")
+        manifest.commit_generation()
+        manifest.save()
+    assert survivor.read_bytes() == b"shared"
+    assert "later-deleted" in manifest.protected_ids

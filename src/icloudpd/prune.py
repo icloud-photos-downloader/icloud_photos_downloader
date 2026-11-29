@@ -72,29 +72,43 @@ def lock_file(handle: BinaryIO) -> None:
 
 
 def library_photo_ids(
-    library: PhotoLibrary, inspect: Callable[[PhotoAsset], None] | None = None
+    library: PhotoLibrary,
+    inspect: Callable[[PhotoAsset], None] | None = None,
+    *,
+    expected_visible: dict[str, str] | None = None,
 ) -> set[str]:
     """Validate asset counts, retaining originals referenced by any visible or hidden asset."""
     inventory: set[str] = set()
     seen_assets: set[str] = set()
     albums = (library.all, library.hidden)
     expected_counts = [len(album) for album in albums]
-    for album, expected in zip(albums, expected_counts, strict=True):
-        asset_ids = []
+    for index, (album, expected) in enumerate(zip(albums, expected_counts, strict=True)):
+        records: dict[str, str] = {}
         for photo in album:
-            asset_ids.append(str(photo._asset_record["recordName"]))
-            inventory.add(photo.id)
+            record_id, asset_id = photo._asset_record["recordName"], photo.id
+            if (
+                not isinstance(record_id, str)
+                or not record_id
+                or not isinstance(asset_id, str)
+                or not asset_id
+                or record_id in records
+            ):
+                raise ValueError("Incomplete or changing library listing")
+            records[record_id] = asset_id
+            inventory.add(asset_id)
             if inspect is not None:
                 inspect(photo)
-        if len(asset_ids) != len(set(asset_ids)) or len(asset_ids) != expected:
-            raise ValueError("Incomplete or changing library listing; skipping orphan pruning")
-        if seen_assets.intersection(asset_ids):
-            raise ValueError("Asset appeared in multiple listings; skipping orphan pruning")
-        seen_assets.update(asset_ids)
+        if len(records) != expected:
+            raise ValueError("Incomplete or changing library listing")
+        if index == 0 and expected_visible is not None and records != expected_visible:
+            raise ValueError("Visible library changed during the download scan")
+        if seen_assets.intersection(records):
+            raise ValueError("Asset appeared in multiple listings")
+        seen_assets.update(records)
     if [len(album) for album in albums] != expected_counts:
-        raise ValueError("Changing library count; skipping orphan pruning")
+        raise ValueError("Changing library count")
     if not inventory:
-        raise ValueError("Empty library listing; skipping orphan pruning")
+        raise ValueError("Empty library listing")
     return inventory
 
 

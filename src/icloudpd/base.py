@@ -50,7 +50,7 @@ from icloudpd import download, exif_datetime
 from icloudpd.activity import activity_log
 from icloudpd.authentication import authenticator
 from icloudpd.autodelete import autodelete_photos
-from icloudpd.autodelete_manifest import AutoDeleteManifest
+from icloudpd.autodelete_manifest import AutoDeleteLockError, AutoDeleteManifest
 from icloudpd.config import GlobalConfig, UserConfig
 from icloudpd.counter import Counter
 from icloudpd.email_notifications import send_2sa_notification
@@ -546,9 +546,10 @@ def _process_all_users_once(
                     live_photo_directory=user_config.live_photo_directory,
                     screenshot_directory=user_config.screenshot_directory,
                     video_directory=user_config.video_directory,
+                    auto_delete_requested=user_config.auto_delete,
                 )
                 if user_config.directory is not None
-                else (lambda _s, _c, _p: NOT_DOWNLOADED)
+                else (lambda _s, _c, _p, **_options: NOT_DOWNLOADED)
             )
 
             notificator = partial(
@@ -596,13 +597,21 @@ def download_scope(
     global_config: GlobalConfig, user_config: UserConfig, library_object: PhotoLibrary
 ) -> str:
     """Shared account/library/output identity for pruning and auto-delete snapshots."""
+    output_settings = {
+        name: str(Path(directory).resolve())
+        for name in ("live_photo_directory", "screenshot_directory", "video_directory")
+        if (directory := getattr(user_config, name)) is not None
+    }
+    if user_config.xmp_sidecar_only:
+        output_settings["xmp_sidecar_only"] = str(user_config.xmp_sidecar_only)
     return json.dumps(
         {
             "account": user_config.username.casefold(),
             "domain": global_config.domain,
             "zone": library_object.zone_id,
             "timezone": str(get_localzone()),
-            "settings": {
+            "settings": output_settings
+            | {
                 name: str(getattr(user_config, name))
                 for name in (
                     "sizes",
@@ -641,15 +650,38 @@ def load_auto_delete_manifest(
         or user_config.skip_created_after is not None
         or user_config.skip_photos
         or user_config.skip_videos
+        or user_config.skip_screenshots
+        or user_config.exclude_filenames
     ):
         logger.warning(
             "Skipping auto-delete: a complete unfiltered active-library scan is required"
         )
         return None
+    if (
+        user_config.ignore_indexing_state
+        and library_object.indexing_state_ignored
+        and not library_object.indexing_check_failed_on_missing_index
+    ):
+        logger.warning("Skipping auto-delete: iCloud is still indexing the library")
+        return None
     try:
-        return AutoDeleteManifest.load(
-            Path(user_config.directory), download_scope(global_config, user_config, library_object)
+        return AutoDeleteManifest.open(
+            Path(user_config.directory),
+            download_scope(global_config, user_config, library_object),
+            user_config.dry_run,
+            additional_roots=(
+                Path(directory)
+                for directory in (
+                    user_config.live_photo_directory,
+                    user_config.screenshot_directory,
+                    user_config.video_directory,
+                )
+                if directory is not None
+            ),
+            temp_suffix=user_config.temp_suffix,
         )
+    except AutoDeleteLockError:
+        raise
     except (OSError, ValueError) as error:
         logger.warning("Skipping auto-delete: %s", error)
         logger.debug("Auto-delete setup failed", exc_info=True)
@@ -812,6 +844,18 @@ class DownloadResult(NamedTuple):
 NOT_DOWNLOADED = DownloadResult(downloaded=False, present=False)
 
 
+class Downloader(typing.Protocol):
+    def __call__(
+        self,
+        icloud: PyiCloudService,
+        counter: Counter,
+        photo: PhotoAsset,
+        /,
+        *,
+        auto_delete_manifest: AutoDeleteManifest | None = None,
+    ) -> DownloadResult: ...
+
+
 def download_builder(
     logger: logging.Logger,
     folder_structure: str,
@@ -838,6 +882,8 @@ def download_builder(
     live_photo_directory: str | None = None,
     screenshot_directory: str | None = None,
     video_directory: str | None = None,
+    auto_delete_manifest: AutoDeleteManifest | None = None,
+    auto_delete_requested: bool = False,
 ) -> DownloadResult:
     """Download files, or inspect their selected paths without writing or fetching media."""
 
@@ -1058,12 +1104,30 @@ def download_builder(
             if not inspect_only:
                 if xmp_sidecar_only and not dry_run:
                     os.makedirs(download_dir, exist_ok=True)
-                sidecar_existed = os.path.lexists(download_path + ".xmp")
-                generate_xmp_file(
-                    logger, download_path, photo._asset_record, dry_run, download_size
+                sidecar_path = download_path + ".xmp"
+                sidecar_existed = os.path.lexists(sidecar_path)
+                write_sidecar = partial(
+                    generate_xmp_file,
+                    logger,
+                    download_path,
+                    photo._asset_record,
+                    dry_run,
+                    download_size,
                 )
-                if not dry_run and not sidecar_existed and os.path.isfile(download_path + ".xmp"):
-                    created_paths.append(download_path + ".xmp")
+                if auto_delete_manifest is not None and not dry_run:
+                    try:
+                        if not auto_delete_manifest.rewrite_sidecar(
+                            photo.id, sidecar_path, write_sidecar
+                        ):
+                            logger.info("Keeping locally modified XMP sidecar %s", sidecar_path)
+                    except (OSError, ValueError) as error:
+                        logger.warning("Could not verify XMP sidecar %s: %s", sidecar_path, error)
+                elif not auto_delete_requested or not sidecar_existed or dry_run:
+                    # A filtered run can still create sidecars. Rewriting an
+                    # existing one requires its recorded fingerprint.
+                    write_sidecar()
+                if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
+                    created_paths.append(sidecar_path)
 
     if found_existing and not found_missing:
         counter.increment()
@@ -1566,7 +1630,7 @@ def core_single_run(
         PasswordProvider, Tuple[Callable[[str], str | None], Callable[[str, str], None]]
     ],
     passer: Callable[[PhotoAsset], bool],
-    downloader: Callable[[PyiCloudService, Counter, PhotoAsset], DownloadResult],
+    downloader: Downloader,
     notificator: Callable[[], None],
     lp_filename_generator: Callable[[str], str],
 ) -> int:
@@ -1579,6 +1643,7 @@ def core_single_run(
     )
     listing_incomplete = False
     while True:  # retry loop (not watch - only for immediate retries)
+        auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
         captured_responses: List[Mapping[str, Any]] = []
 
@@ -1671,7 +1736,7 @@ def core_single_run(
                         logger, global_config, user_config, library_object
                     )
                     auto_delete_complete = True
-                    auto_delete_seen: set[str] = set()
+                    auto_delete_seen: dict[str, str] = {}
 
                     if user_config.prune_orphans:
                         if library_object.library_type != "shared":
@@ -1799,7 +1864,9 @@ def core_single_run(
                         now = datetime.datetime.now(get_localzone())
                         # photos_iterator = iter(photos_enumerator)
 
-                        download_photo = partial(downloader, icloud)
+                        download_photo = partial(
+                            downloader, icloud, auto_delete_manifest=auto_delete_manifest
+                        )
 
                         for item in photos_bar:
                             try:
@@ -1820,16 +1887,22 @@ def core_single_run(
                                 )
                                 if auto_delete_manifest is not None and auto_delete_complete:
                                     try:
-                                        record_id = str(item._asset_record["recordName"])
+                                        record_id = item._asset_record["recordName"]
+                                        asset_id = item.id
                                         if (
                                             not passer_result
-                                            or not download_result.present
+                                            or not isinstance(record_id, str)
+                                            or not record_id
+                                            or not isinstance(asset_id, str)
+                                            or not asset_id
                                             or record_id in auto_delete_seen
                                         ):
-                                            auto_delete_complete = False
-                                        auto_delete_seen.add(record_id)
+                                            raise ValueError(
+                                                "invalid, duplicate or skipped iCloud asset"
+                                            )
+                                        auto_delete_seen[record_id] = asset_id
                                         auto_delete_manifest.record_active(
-                                            str(item.id),
+                                            asset_id,
                                             [
                                                 path
                                                 for path in download_result.expected_paths
@@ -1984,6 +2057,7 @@ def core_single_run(
                                 "Iteration was cancelled"
                             )
                         elif listed_everything and photos_counter < album_size:
+                            auto_delete_complete = False
                             prune_complete = False
                             listing_incomplete = True
                             where = f"album {photo_album}" if str(photo_album) else "the library"
@@ -2091,18 +2165,18 @@ def core_single_run(
 
                     if auto_delete_manifest is not None:
                         if not auto_delete_complete or len(auto_delete_seen) != photos_count:
-                            logger.warning("Skipping auto-delete: download scan did not complete")
+                            logger.warning(
+                                "Skipping auto-delete: active-library scan did not complete"
+                            )
                         else:
                             try:
                                 # Verify a fresh full listing, including hidden/shared originals,
                                 # before treating any ID as absent or touching local files.
-                                active_ids = library_photo_ids(library_object)
+                                active_ids = library_photo_ids(
+                                    library_object, expected_visible=auto_delete_seen
+                                )
                                 if status_exchange.get_progress().cancel:
                                     raise ValueError("auto-delete was cancelled")
-                                if not auto_delete_manifest.active_ids.issubset(active_ids):
-                                    raise ValueError(
-                                        "active library changed during the download scan"
-                                    )
                                 auto_delete_manifest.active_ids = active_ids
                                 auto_delete_manifest.validate_generation()
                                 autodelete_photos(
@@ -2118,6 +2192,9 @@ def core_single_run(
                             except Exception as error:
                                 logger.warning("Skipping auto-delete: %s", error)
                                 logger.debug("Auto-delete finalization failed", exc_info=True)
+        except AutoDeleteLockError as error:
+            logger.warning("Skipping overlapping auto-delete run: %s", error)
+            return 1
         except PyiCloudFailedLoginException as error:
             sign_in_error = apple_sign_in_error(error)
             logger.error(sign_in_error)
@@ -2176,6 +2253,11 @@ def core_single_run(
             dump_responses(logger.debug, captured_responses)
             raise
         finally:
+            if auto_delete_manifest is not None:
+                try:
+                    auto_delete_manifest.close()
+                except OSError as error:
+                    logger.warning("Cannot close auto-delete lock: %s", error)
             if prune_snapshot is not None:
                 try:
                     prune_snapshot.close()

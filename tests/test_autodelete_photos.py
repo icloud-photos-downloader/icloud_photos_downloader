@@ -1202,8 +1202,7 @@ class AutodeletePhotosTestCase(TestCase):
             )
 
     def test_autodelete_photos_lp_medium_and_thumb(self) -> None:
-        """Live Photo videos downloaded with --live-photo-size medium or thumb get a -medium or
-        -thumb suffix, and --auto-delete has to look for that name too"""
+        """A limited run keeps Live Photo videos of either size."""
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
         cookie_dir = os.path.join(base_dir, "cookie")
         data_dir = os.path.join(base_dir, "data")
@@ -1247,14 +1246,8 @@ class AutodeletePhotosTestCase(TestCase):
             ],
         )
         self.assertEqual(result.exit_code, 0, "exit code")
-        for file_name in files_to_delete:
-            self.assertIn(
-                f"Deleted {os.path.join(data_dir, os.path.normpath(file_name))}", result.output
-            )
-            self.assertFalse(
-                os.path.exists(os.path.join(data_dir, file_name)), f"{file_name} still present"
-            )
-        for file_name in files_to_create:
+        self.assertIn("Skipping auto-delete: a complete unfiltered", result.output)
+        for file_name in files_to_delete + files_to_create:
             self.assertTrue(
                 os.path.exists(os.path.join(data_dir, file_name)), f"{file_name} missing"
             )

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- behavior change: `--auto-delete` tracks files by iCloud asset ID and deletes unchanged, uniquely owned files only after two complete scans without that ID and confirmation in Recently Deleted. The first complete run hashes existing files matched to active assets and deletes nothing. Limited or filtered runs (including `--recent`, `--until-found` and `--skip-screenshots`) still download but skip cleanup [#1375](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1375)
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only

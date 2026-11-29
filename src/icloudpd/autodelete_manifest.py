@@ -1,13 +1,21 @@
 """Identity-based deletion state using the pruning snapshot's scope and file records."""
 
+import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterable
 
-from icloudpd.prune import FileRecord, file_record
+from icloudpd.prune import FileRecord, file_record, lock_file
+
+
+class AutoDeleteLockError(OSError):
+    """Another run holds the destination lock, or the lock is inaccessible."""
 
 
 class AutoDeleteManifest:
@@ -15,6 +23,8 @@ class AutoDeleteManifest:
 
     VERSION = 2
     filename = ".icloudpd-autodelete.json"
+    lock_filename = ".icloudpd-autodelete.lock"
+    retention_generations = 30
 
     def __init__(
         self,
@@ -23,33 +33,90 @@ class AutoDeleteManifest:
         files: dict[str, dict[str, FileRecord]] | None = None,
         previous_active_ids: set[str] | None = None,
         generation: int = 0,
+        *,
+        additional_roots: Iterable[Path] = (),
+        temp_suffix: str = ".part",
     ) -> None:
         self._input_root = Path(os.path.abspath(root))
         self.root = root.resolve()
+        self._roots = {
+            Path(os.path.abspath(directory)): directory.resolve() for directory in additional_roots
+        }
+        self._roots[self._input_root] = self.root
+        self._resolved_roots = set(self._roots.values())
         self.path = self.root / self.filename
         self.scope = scope
+        self.temp_suffix = temp_suffix
         self.files = files or {}
         self.previous_active_ids = previous_active_ids
         self.generation = generation
         self.active_ids: set[str] = set()
+        self.absent_since: dict[str, int] = {}
+        self.protected_ids: set[str] = set()
+        self.pending_deletions: set[str] = set()
+        self._locks = ExitStack()
         self._path_owners: dict[str, str | None] | None = None
         self._file_owners: dict[tuple[int, int], str | None] | None = None
 
     @classmethod
     def load(cls, root: Path, scope: str) -> "AutoDeleteManifest":
         manifest = cls(root, scope)
+        manifest._read()
+        return manifest
+
+    @classmethod
+    def open(
+        cls,
+        root: Path,
+        scope: str,
+        dry_run: bool,
+        *,
+        additional_roots: Iterable[Path],
+        temp_suffix: str,
+    ) -> "AutoDeleteManifest":
+        manifest = cls(root, scope, additional_roots=additional_roots, temp_suffix=temp_suffix)
         try:
-            # Check before exists(): a dangling symlink must not become a new baseline.
-            if manifest.path.is_symlink():
+            manifest._lock_destinations(dry_run)
+            manifest._read()
+        except BaseException:
+            manifest.close()
+            raise
+        return manifest
+
+    def _lock_destinations(self, dry_run: bool) -> None:
+        for root in sorted(self._resolved_roots):
+            path = root / self.lock_filename
+            if path.is_symlink():
+                raise AutoDeleteLockError(f"auto-delete lock is a symbolic link: {path}")
+            try:
+                if not dry_run:
+                    root.mkdir(parents=True, exist_ok=True)
+                if not dry_run or path.exists():
+                    handle = self._locks.enter_context(path.open("r+b" if dry_run else "a+b"))
+                    lock_file(handle)
+            except OSError as error:
+                raise AutoDeleteLockError(
+                    f"cannot lock auto-delete destination {root}: {error}"
+                ) from error
+
+    def close(self) -> None:
+        self._locks.close()
+
+    def _read(self) -> None:
+        try:
+            if self.path.is_symlink():
                 raise ValueError("manifest must not be a symbolic link")
-            if not manifest.path.exists():
-                return manifest
-            raw = json.loads(manifest.path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict) or raw.get("version") != cls.VERSION:
+            if not self.path.exists():
+                return
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or raw.get("version") != self.VERSION:
                 raise ValueError("unsupported manifest version")
-            if raw.get("scope") != scope:
-                raise ValueError("manifest belongs to another account, library or configuration")
-            manifest.files = manifest._load_files(raw.get("files"))
+            if raw.get("scope") != self.scope:
+                raise ValueError(
+                    "manifest belongs to another account, library or configuration; "
+                    f"stop icloudpd and move {self.filename} aside to start a new baseline"
+                )
+            self.files = self._load_files(raw.get("files"))
             previous = raw.get("previous_active_ids")
             generation = raw.get("generation")
             if (
@@ -61,12 +128,28 @@ class AutoDeleteManifest:
                 or generation < 1
             ):
                 raise ValueError("invalid complete generation")
-            manifest.previous_active_ids = set(previous)
-            manifest.generation = generation
-            return manifest
+            self.previous_active_ids = set(previous)
+            self.generation = generation
+            absent_since = raw.get("absent_since", {})
+            if not isinstance(absent_since, dict) or any(
+                asset_id not in self.files
+                or asset_id in self.previous_active_ids
+                or type(since) is not int
+                or not 1 <= since <= generation
+                for asset_id, since in absent_since.items()
+            ):
+                raise ValueError("invalid first-absence generations")
+            self.absent_since = absent_since
+            for key in ("protected_ids", "pending_deletions"):
+                ids = raw.get(key, [])
+                if not isinstance(ids, list) or any(
+                    not isinstance(asset_id, str) or asset_id not in self.files for asset_id in ids
+                ):
+                    raise ValueError(f"invalid {key}")
+                setattr(self, key, set(ids))
         except (OSError, ValueError, TypeError) as error:
             raise ValueError(
-                f"cannot safely read auto-delete manifest {manifest.path}: {error}"
+                f"cannot safely read auto-delete manifest {self.path}: {error}"
             ) from error
 
     def _load_files(self, raw_files: object) -> dict[str, dict[str, FileRecord]]:
@@ -96,16 +179,34 @@ class AutoDeleteManifest:
         if not isinstance(relative, str) or not relative:
             raise ValueError("unsafe auto-delete path")
         candidate = Path(relative)
-        path = self.root / candidate
+        path = candidate if candidate.is_absolute() else self.root / candidate
+        # Paths under the primary destination stay relative. Only explicitly
+        # configured alternate destinations can contribute absolute paths.
+        if candidate.is_absolute():
+            if path.is_relative_to(self.root) or not any(
+                path.is_relative_to(root) and path != root for root in self._resolved_roots
+            ):
+                raise ValueError(f"unsafe auto-delete path: {relative}")
+            parts = min(
+                (
+                    path.relative_to(root).parts
+                    for root in self._resolved_roots
+                    if path.is_relative_to(root)
+                ),
+                key=len,
+            )
+        else:
+            if candidate.anchor:
+                raise ValueError(f"unsafe auto-delete path: {relative}")
+            parts = candidate.parts
         if (
-            candidate.is_absolute()
-            or str(candidate) != relative
-            or candidate == Path(".")
-            or ".." in candidate.parts
+            str(candidate) != relative
+            or not parts
+            or ".." in parts
             or path.resolve() != path
-            or candidate.parts[0] == ".icloudpd-pruned"
-            or any(part.startswith(".icloudpd-") for part in candidate.parts)
+            or any(part.startswith(".icloudpd-") for part in parts)
             or path.name.endswith(".part")
+            or path.name.endswith(self.temp_suffix)
         ):
             raise ValueError(f"unsafe auto-delete path: {relative}")
         return path
@@ -126,6 +227,27 @@ class AutoDeleteManifest:
                 # Never refresh a known fingerprint from a local edit during a later scan.
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
+
+    def rewrite_sidecar(self, asset_id: str, path: str, write: Callable[[], bytes | None]) -> bool:
+        """Return False if a known sidecar changed outside icloudpd."""
+        relative = self._relative(path)
+        records = self.files.get(asset_id)
+        if (
+            records is not None
+            and relative in records
+            and self._file_identity(relative) is not None
+            and not self.matches_file(asset_id, path)
+        ):
+            return False
+        written = write()
+        if written is not None:
+            records = self.files.setdefault(asset_id, {})
+            records[relative] = {
+                "size": len(written),
+                "sha256": hashlib.sha256(written).hexdigest(),
+            }
+            self.invalidate_ownership()
+        return True
 
     def invalidate_ownership(self) -> None:
         """Rebuild live file identities for a new cleanup pass or new tracked paths."""
@@ -148,6 +270,7 @@ class AutoDeleteManifest:
             self.previous_active_ids is None
             or asset_id in self.previous_active_ids
             or asset_id in self.active_ids
+            or asset_id in self.protected_ids
         ):
             return set()
         paths = self.files.get(asset_id, {})
@@ -190,6 +313,9 @@ class AutoDeleteManifest:
 
     def forget(self, asset_id: str) -> None:
         self.files.pop(asset_id, None)
+        self.absent_since.pop(asset_id, None)
+        self.protected_ids.discard(asset_id)
+        self.pending_deletions.discard(asset_id)
         # Keep this pass's conservative ownership index. Rebuilding after each
         # deletion would rescan the entire mirror and could reuse a removed inode.
 
@@ -200,19 +326,94 @@ class AutoDeleteManifest:
 
     def commit_generation(self) -> None:
         self.validate_generation()
+        next_generation = self.generation + 1
+        self.absent_since = {
+            asset_id: self.absent_since.get(asset_id, next_generation)
+            for asset_id in self.files.keys() - self.active_ids
+        }
+        self._retire(
+            {
+                asset_id
+                for asset_id, since in self.absent_since.items()
+                if next_generation - since + 1 >= self.retention_generations
+            }
+        )
         self.previous_active_ids = set(self.active_ids)
-        self.generation += 1
+        self.generation = next_generation
 
-    def _relative(self, path: str) -> str:
-        absolute = Path(os.path.abspath(path))
-        for root in (self._input_root, self.root):
+    def reconcile_missing(self) -> None:
+        """Forget vanished assets and finish accounting for interrupted deletions."""
+        self.pending_deletions.difference_update(self.active_ids)
+        gone = set()
+        missing_pending_paths: set[str] = set()
+        for asset_id in self.files.keys() - self.active_ids:
+            paths = self.files[asset_id]
+            missing = {relative for relative in paths if self._file_identity(relative) is None}
+            if len(missing) == len(paths):
+                gone.add(asset_id)
+            elif asset_id in self.pending_deletions and missing:
+                for relative in missing:
+                    del paths[relative]
+                missing_pending_paths.update(missing)
+        if missing_pending_paths:
+            self.protected_ids.update(
+                asset_id
+                for asset_id, paths in self.files.items()
+                if missing_pending_paths.intersection(paths)
+            )
+            self.invalidate_ownership()
+        self._retire(gone)
+
+    def _retire(self, ids: set[str]) -> None:
+        if not ids:
+            return
+        retired_paths = {relative for asset_id in ids for relative in self.files[asset_id]}
+        retired_identities = {
+            identity
+            for relative in retired_paths
+            if (identity := self._file_identity(relative)) is not None
+        }
+        # Retiring a claim must never make another owner newly eligible to delete.
+        for asset_id in self.files.keys() - ids:
+            if any(
+                relative in retired_paths
+                or (retired_identities and self._file_identity(relative) in retired_identities)
+                for relative in self.files[asset_id]
+            ):
+                self.protected_ids.add(asset_id)
+        for asset_id in ids:
+            self.forget(asset_id)
+        self.invalidate_ownership()
+
+    def mark_deletions_pending(self, ids: Iterable[str]) -> None:
+        new = set(ids) - self.pending_deletions
+        if new:
+            self.pending_deletions.update(new)
+            # Keep the previous full inventory intact, and persist the preflight
+            # before unlinking any path so an interruption can be reconciled.
+            self.save()
+
+    def record_deleted_path(self, asset_id: str, path: str) -> None:
+        paths = self.files[asset_id]
+        del paths[self._relative(path)]
+        if not paths:
+            self.forget(asset_id)
+
+    def _relative(self, filename: str) -> str:
+        absolute = Path(os.path.abspath(filename))
+        for root, resolved in sorted(self._roots.items(), key=lambda item: -len(item[0].parts)):
             try:
-                relative = str(absolute.relative_to(root))
+                path = resolved / absolute.relative_to(root)
             except ValueError:
                 continue
-            self._local_path(relative)
-            return relative
-        raise ValueError(f"path outside auto-delete directory: {path}")
+            break
+        else:
+            path = absolute
+            if not any(path.is_relative_to(root) for root in self._resolved_roots):
+                raise ValueError(f"path outside auto-delete directory: {path}")
+        relative = str(path.relative_to(self.root) if path.is_relative_to(self.root) else path)
+        self._local_path(relative)
+        return relative
 
     def save(self) -> None:
         if not self.previous_active_ids or self.generation < 1:
@@ -226,23 +427,28 @@ class AutoDeleteManifest:
             "files": self.files,
             "generation": self.generation,
             "previous_active_ids": sorted(self.previous_active_ids),
+            "absent_since": self.absent_since,
+            "protected_ids": sorted(self.protected_ids),
+            "pending_deletions": sorted(self.pending_deletions),
         }
         fd, temporary = tempfile.mkstemp(
             prefix=".icloudpd-autodelete.", suffix=".part", dir=self.root
         )
         try:
-            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 json.dump(payload, file, sort_keys=True)
                 file.write("\n")
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(temporary, self.path)
-            directory_fd = os.open(self.root, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            # mkstemp creates a private file, and replace happens after closing it
+            # so Windows can replace the manifest too. Windows can't fsync a directory.
+            if sys.platform != "win32":
+                directory_fd = os.open(self.root, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
