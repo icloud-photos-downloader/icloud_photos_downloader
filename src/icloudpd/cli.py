@@ -5,18 +5,24 @@ import pathlib
 import sys
 from itertools import dropwhile
 from operator import eq, not_
-from typing import Any, Callable, Iterable, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Sequence, Tuple
 
 from tzlocal import get_localzone
 
 import foundation
 from foundation.core import chain_from_iterable, compose, map_, partial_1_1, skip
 from foundation.string_utils import lower
-from icloudpd.base import ensure_tzinfo, offset_to_datetime, run_with_configs
+from icloudpd.base import (
+    ensure_tzinfo,
+    offset_to_datetime,
+    read_delete_list,
+    run_with_configs,
+)
 from icloudpd.config import GlobalConfig, UserConfig
 from icloudpd.log_level import LogLevel
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
+from icloudpd.prune import MEDIA_EXTENSIONS
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, splitlines
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.live_photo_mov_filename_policy import LivePhotoMovFilenamePolicy
@@ -116,13 +122,44 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         action="store_true",
     )
     cloned.add_argument(
+        "--skip-screenshots",
+        help="Don't download screenshots (default: download screenshots)",
+        action="store_true",
+    )
+    cloned.add_argument(
         "--skip-live-photos",
         help="Don't download any live photos (default: download live photos)",
         action="store_true",
     )
     cloned.add_argument(
+        "--live-photo-directory",
+        help="Download the video part of Live Photos to this directory instead of next to the "
+        + "photo. The folder structure is applied inside it, like in --directory "
+        + "(default: next to the photo)",
+        default=None,
+    )
+    cloned.add_argument(
+        "--screenshot-directory",
+        help="Download screenshots to this directory instead of --directory. "
+        + "The folder structure is applied inside it, like in --directory "
+        + "(default: into --directory)",
+        default=None,
+    )
+    cloned.add_argument(
+        "--video-directory",
+        help="Download videos (not the video part of Live Photos) to this directory instead of "
+        + "--directory. The folder structure is applied inside it, like in --directory "
+        + "(default: into --directory)",
+        default=None,
+    )
+    cloned.add_argument(
         "--xmp-sidecar",
         help="Export additional data as XMP sidecar files (default: don't export)",
+        action="store_true",
+    )
+    cloned.add_argument(
+        "--xmp-sidecar-only",
+        help="Only write the XMP sidecar files, without downloading the photos and videos (default: download them)",
         action="store_true",
     )
     cloned.add_argument(
@@ -276,6 +313,46 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         help="Don't download any photos (default: download all photos and videos)",
         action="store_true",
     )
+    cloned.add_argument(
+        "--delete-list",
+        help="Path to a file with assets to delete from iCloud, one `FILENAME<TAB>SIZE[<TAB>DATE]` per line. "
+        "Only matching assets are deleted (they go to Recently Deleted); nothing is downloaded. "
+        "Use with --dry-run first",
+        default=None,
+        type=pathlib.Path,
+    )
+    cloned.add_argument(
+        "--delete-list-allow-undated",
+        help="Accept lines without a DATE in --delete-list. They match by name and size alone, "
+        "which can be another photo once the intended one is gone",
+        action="store_true",
+    )
+    cloned.add_argument(
+        "--delete-list-max",
+        help="Refuse to run if --delete-list has more entries than this. Default: %(default)i",
+        default=50,
+        type=int,
+    )
+    cloned.add_argument(
+        "--exclude-filename",
+        help="Don't download assets whose filename matches the pattern, e.g. `IMG_12*.JPG`. "
+        "Matching ignores case. Can be used several times",
+        action="append",
+        dest="exclude_filenames",
+    )
+    cloned.add_argument(
+        "--temp-suffix",
+        help="Suffix of the temporary files used while a download is in progress, "
+        "must start with a dot (default: %(default)s)",
+        type=validate_temp_suffix,
+        default=".part",
+    )
+    cloned.add_argument(
+        "--ignore-indexing-state",
+        help="Continue when iCloud keeps reporting the library as still indexing; the listing "
+        "may then be incomplete. Can't be combined with options that delete",
+        action="store_true",
+    )
     return cloned
 
 
@@ -363,6 +440,13 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
         default=None,
     )
     cloned.add_argument(
+        "--webui-api",
+        help="Serve the read-only status API (/api/status and /api/activity) from the WebUI server, for other "
+        "programs to follow what icloudpd does. Off by default. Only available while the WebUI server runs, "
+        "for example with --mfa-provider webui",
+        action="store_true",
+    )
+    cloned.add_argument(
         "--password-provider",
         dest="password_providers",
         help="Specify password providers to check in the given order. Default: [`parameter`, `keyring`, `console`]",
@@ -377,6 +461,11 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
         choices=["console", "webui"],
         default="console",
         type=lower,
+    )
+    cloned.add_argument(
+        "--webui-host",
+        help="Address the WebUI server listens on. Use 127.0.0.1 to allow access from this computer only. Default: %(default)s",
+        default="0.0.0.0",
     )
     return cloned
 
@@ -422,7 +511,12 @@ def format_help() -> str:
 
     extract_option_lines = compose(skip_to_options, help_in_lines)
 
-    dummy_parser = argparse.ArgumentParser(exit_on_error=False, add_help=False, allow_abbrev=False)
+    # without colors: from Python 3.14 argparse colors the help in a terminal, and the
+    # "options:" header the lines are cut at would not match (#1474)
+    no_color: Dict[str, Any] = {"color": False} if sys.version_info >= (3, 14) else {}
+    dummy_parser = argparse.ArgumentParser(
+        exit_on_error=False, add_help=False, allow_abbrev=False, **no_color
+    )
 
     global_help = compose(extract_option_lines, add_global_options)(dummy_parser)
 
@@ -459,7 +553,7 @@ def map_to_config(user_ns: argparse.Namespace) -> UserConfig:
         sizes=list(
             map_(AssetVersionSize, foundation.unique_sequence(user_ns.sizes or ["original"]))
         ),
-        live_photo_size=LivePhotoVersionSize(user_ns.live_photo_size),
+        live_photo_size=LivePhotoVersionSize[user_ns.live_photo_size.upper()],
         recent=user_ns.recent,
         until_found=user_ns.until_found,
         albums=user_ns.albums,
@@ -468,7 +562,10 @@ def map_to_config(user_ns: argparse.Namespace) -> UserConfig:
         list_libraries=user_ns.list_libraries,
         skip_videos=user_ns.skip_videos,
         skip_live_photos=user_ns.skip_live_photos,
-        xmp_sidecar=user_ns.xmp_sidecar,
+        live_photo_directory=user_ns.live_photo_directory,
+        screenshot_directory=user_ns.screenshot_directory,
+        video_directory=user_ns.video_directory,
+        xmp_sidecar=user_ns.xmp_sidecar or user_ns.xmp_sidecar_only,
         force_size=user_ns.force_size,
         auto_delete=user_ns.auto_delete,
         prune_orphans=user_ns.prune_orphans,
@@ -495,6 +592,14 @@ def map_to_config(user_ns: argparse.Namespace) -> UserConfig:
         skip_created_before=user_ns.skip_created_before,
         skip_created_after=user_ns.skip_created_after,
         skip_photos=user_ns.skip_photos,
+        delete_list=user_ns.delete_list,
+        delete_list_max=user_ns.delete_list_max,
+        delete_list_allow_undated=user_ns.delete_list_allow_undated,
+        skip_screenshots=user_ns.skip_screenshots,
+        exclude_filenames=tuple(user_ns.exclude_filenames or ()),
+        temp_suffix=user_ns.temp_suffix,
+        xmp_sidecar_only=user_ns.xmp_sidecar_only,
+        ignore_indexing_state=user_ns.ignore_indexing_state,
     )
 
 
@@ -542,6 +647,7 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
             threads_num=global_ns.threads_num,
             domain=global_ns.domain,
             watch_with_interval=global_ns.watch_with_interval,
+            webui_api=global_ns.webui_api,
             password_providers=list(
                 map_(
                     PasswordProvider,
@@ -551,9 +657,63 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
                 )
             ),
             mfa_provider=MFAProvider(global_ns.mfa_provider),
+            webui_host=global_ns.webui_host,
         ),
         user_nses,
     )
+
+
+def delete_list_error(global_ns: GlobalConfig, user_nses: Sequence[UserConfig]) -> str | None:
+    """Everything that can be checked about --delete-list without signing in to iCloud."""
+    for user_ns in user_nses:
+        if user_ns.delete_list is None:
+            continue
+        if global_ns.watch_with_interval:
+            return "--delete-list cannot be used with --watch-with-interval (the list would run again every interval)"
+        ignored = [
+            flag
+            for flag, used in (
+                ("--album", bool(user_ns.albums)),
+                ("--recent", user_ns.recent is not None),
+                ("--until-found", user_ns.until_found is not None),
+                ("--skip-videos", user_ns.skip_videos),
+                ("--skip-photos", user_ns.skip_photos),
+                ("--skip-live-photos", user_ns.skip_live_photos),
+                ("--auto-delete", user_ns.auto_delete),
+                ("--delete-after-download", user_ns.delete_after_download),
+                ("--keep-icloud-recent-days", user_ns.keep_icloud_recent_days is not None),
+                ("--skip-created-before", user_ns.skip_created_before is not None),
+                ("--skip-created-after", user_ns.skip_created_after is not None),
+                ("--skip-screenshots", user_ns.skip_screenshots),
+                ("--exclude-filename", bool(user_ns.exclude_filenames)),
+                ("--live-photo-directory", bool(user_ns.live_photo_directory)),
+                ("--screenshot-directory", bool(user_ns.screenshot_directory)),
+                ("--video-directory", bool(user_ns.video_directory)),
+                ("--xmp-sidecar-only", user_ns.xmp_sidecar_only),
+                ("--ignore-indexing-state", user_ns.ignore_indexing_state),
+                ("--prune-orphans", user_ns.prune_orphans),
+                ("--only-print-filenames", global_ns.only_print_filenames),
+                ("--list-albums", user_ns.list_albums),
+                ("--list-libraries", user_ns.list_libraries),
+                ("--auth-only", user_ns.auth_only),
+            )
+            if used
+        ]
+        if ignored:
+            return (
+                f"--delete-list deletes from the whole library and downloads nothing, "
+                f"so it cannot be combined with {', '.join(ignored)}"
+            )
+        try:
+            entries = read_delete_list(str(user_ns.delete_list), user_ns.delete_list_allow_undated)
+        except (OSError, ValueError) as error:
+            return f"Cannot use --delete-list: {error}"
+        if len(entries) > user_ns.delete_list_max:
+            return (
+                f"Delete list has {len(entries)} entries, more than --delete-list-max "
+                f"{user_ns.delete_list_max}"
+            )
+    return None
 
 
 def cli() -> int:
@@ -589,6 +749,10 @@ def cli() -> int:
             )
             return 2
 
+        elif (delete_list_message := delete_list_error(global_ns, user_nses)) is not None:
+            print(delete_list_message)
+            return 2
+
         # check required directory param only if not list albums
         elif [
             user_ns
@@ -597,10 +761,55 @@ def cli() -> int:
             and not user_ns.list_libraries
             and not user_ns.directory
             and not user_ns.auth_only
+            and user_ns.delete_list is None
         ]:
             print(
                 "--auth-only, --directory, --list-libraries, or --list-albums are required for each configuration"
             )
+            return 2
+
+        elif any(
+            user_ns.ignore_indexing_state
+            and (
+                user_ns.auto_delete
+                or user_ns.delete_after_download
+                or user_ns.keep_icloud_recent_days is not None
+                or user_ns.prune_orphans
+            )
+            for user_ns in user_nses
+        ):
+            # a listing that is really incomplete must never lead to deletions (#1387)
+            print(
+                "--ignore-indexing-state cannot be combined with --auto-delete, "
+                "--delete-after-download, --keep-icloud-recent-days or --prune-orphans"
+            )
+            return 2
+
+        elif any(
+            user_ns.live_photo_directory and (user_ns.skip_live_photos or user_ns.prune_orphans)
+            for user_ns in user_nses
+        ):
+            print(
+                "--live-photo-directory can't be combined with --skip-live-photos or "
+                "--prune-orphans"
+            )
+            return 2
+
+        elif any(
+            user_ns.screenshot_directory and (user_ns.skip_screenshots or user_ns.prune_orphans)
+            for user_ns in user_nses
+        ):
+            print(
+                "--screenshot-directory can't be combined with --skip-screenshots or "
+                "--prune-orphans"
+            )
+            return 2
+
+        elif any(
+            user_ns.video_directory and (user_ns.skip_videos or user_ns.prune_orphans)
+            for user_ns in user_nses
+        ):
+            print("--video-directory can't be combined with --skip-videos or --prune-orphans")
             return 2
 
         elif any(
@@ -642,6 +851,24 @@ def cli() -> int:
             return 2
 
         elif any(
+            user_ns.xmp_sidecar_only
+            and (
+                user_ns.prune_orphans
+                or user_ns.delete_after_download
+                or user_ns.keep_icloud_recent_days is not None
+                or user_ns.until_found is not None
+                or global_ns.only_print_filenames
+            )
+            for user_ns in user_nses
+        ):
+            # without the media files nothing is kept locally, so nothing may be deleted from iCloud
+            print(
+                "--xmp-sidecar-only cannot be combined with --prune-orphans, --delete-after-download, "
+                "--keep-icloud-recent-days, --until-found or --only-print-filenames"
+            )
+            return 2
+
+        elif any(
             first.prune_orphans
             and first.directory
             and second.directory
@@ -673,7 +900,7 @@ def cli() -> int:
         elif [
             user_ns
             for user_ns in user_nses
-            if user_ns.keep_icloud_recent_days and user_ns.delete_after_download
+            if user_ns.keep_icloud_recent_days is not None and user_ns.delete_after_download
         ]:
             print(
                 "--keep-icloud-recent-days and --delete-after-download should not be used together in one configuration"
@@ -718,6 +945,27 @@ def cli() -> int:
             return 2
         else:
             return run_with_configs(global_ns, user_nses)
+
+
+def validate_temp_suffix(suffix: str) -> str:
+    if not suffix or "/" in suffix or "\\" in suffix:
+        raise argparse.ArgumentTypeError(
+            f"Suffix {suffix!r} specified in --temp-suffix must not be empty or contain a path separator"
+        )
+    # Without a leading dot the suffix glues onto the extension ("jpg" makes "x.jpg"
+    # end in "jpg"), so --prune-orphans would take every photo for a temporary file
+    if not suffix.startswith("."):
+        raise argparse.ArgumentTypeError(
+            f"Suffix {suffix!r} specified in --temp-suffix must start with a dot, e.g. .{suffix}"
+        )
+    # A leftover temporary file must not look like media or a sidecar, or indexers and
+    # --prune-orphans-adopt-existing would treat it as one
+    extension = pathlib.PurePath("x" + suffix).suffix.lower()
+    if extension in MEDIA_EXTENSIONS or extension == ".xmp":
+        raise argparse.ArgumentTypeError(
+            f"Suffix {suffix!r} specified in --temp-suffix must not end with a media or sidecar extension"
+        )
+    return suffix
 
 
 def validate_folder_structure(folder_structure: str) -> str:

@@ -115,6 +115,40 @@ logger = logging.getLogger(__name__)
 INDEXING_STATE_ATTEMPTS = 15
 INDEXING_STATE_RETRY_DELAY_SECONDS = 4
 
+# iCloud can answer FAILED with errors like "CKCloudDBException:No index with requested name:
+# CPLContainerRelationNotHiddenOrDeletedByAddedDate" (several joined with ", ") when its indexing
+# job asks for a CPLContainerRelation* index the library doesn't have. The asset listing uses
+# other indexes (CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted and its count), so the
+# library still lists completely (#1361). Every part of the error must be exactly this
+MISSING_CONTAINER_RELATION_INDEX = re.compile(
+    r"CKCloudDBException:No index with requested name: CPLContainerRelation\w+"
+)
+
+
+def indexing_state_error(record: Dict[str, Any]) -> Any:
+    """The raw error value of a CheckIndexingState record, or None"""
+    fields = record.get("fields")
+    error = fields.get("error") if isinstance(fields, dict) else None
+    return error.get("value") if isinstance(error, dict) else None
+
+
+def is_running_indexing_state(record: Dict[str, Any]) -> bool:
+    return (
+        record.get("recordType") == "CheckIndexingState"
+        and record["fields"]["state"]["value"] == "RUNNING"
+    )
+
+
+def is_failed_on_missing_index(record: Dict[str, Any]) -> bool:
+    error = indexing_state_error(record)
+    return (
+        record.get("recordType") == "CheckIndexingState"
+        and record["fields"]["state"]["value"] == "FAILED"
+        and isinstance(error, str)
+        and all(MISSING_CONTAINER_RELATION_INDEX.fullmatch(part) for part in error.split(", "))
+    )
+
+
 # albumType of a folder in the album list; albums are 0
 FOLDER_ALBUM_TYPE = 3
 
@@ -284,12 +318,21 @@ class PhotoLibrary:
         session: Session,
         zone_id: Dict[str, Any],
         library_type: str,
+        ignore_indexing_state: bool = False,
     ):
         self.service_endpoint = service_endpoint
         self.params = params
         self.session = session
         self.zone_id = zone_id
         self.library_type = library_type
+        self.ignore_indexing_state = ignore_indexing_state
+        # set when the run continued past a RUNNING state because of the option, so the
+        # end of the run can say that the listing may be incomplete
+        self.indexing_state_ignored = False
+        # set when the option let the run continue past FAILED answers about a missing
+        # CPLContainerRelation* index (#1361); the end of the run then says that the check keeps
+        # failing and the option is needed on every run, rather than "may be incomplete"
+        self.indexing_check_failed_on_missing_index = False
 
         url = f"{self.service_endpoint}/records/query?{urlencode(self.params)}"
         json_data = json.dumps(
@@ -301,25 +344,60 @@ class PhotoLibrary:
 
         # Apple may report RUNNING for a library that is ready, flipping to
         # FINISHED only on some calls, so re-check before giving up (#1387)
+        all_running = True
+        all_ignorable = True
         for attempt in range(1, INDEXING_STATE_ATTEMPTS + 1):
             request = self.session.post(url, data=json_data, headers={"Content-type": "text/plain"})
             response = request.json()
-            indexing_state = response["records"][0]["fields"]["state"]["value"]
+            record = response["records"][0]
+            indexing_state = record["fields"]["state"]["value"]
             if indexing_state == "FINISHED":
                 break
-            if attempt < INDEXING_STATE_ATTEMPTS:
-                logger.debug(
-                    "Library indexing state is %s (attempt %d/%d), retrying in %ds",
-                    indexing_state,
-                    attempt,
-                    INDEXING_STATE_ATTEMPTS,
-                    INDEXING_STATE_RETRY_DELAY_SECONDS,
-                )
+            running = is_running_indexing_state(record)
+            if not running:
+                all_running = False
+            if not (running or is_failed_on_missing_index(record)):
+                all_ignorable = False
+            error = indexing_state_error(record)
+            last = attempt == INDEXING_STATE_ATTEMPTS
+            logger.debug(
+                "Library indexing state is %s%s (attempt %d/%d)%s",
+                indexing_state,
+                f" ({error})" if error not in (None, "") else "",
+                attempt,
+                INDEXING_STATE_ATTEMPTS,
+                "" if last else f", retrying in {INDEXING_STATE_RETRY_DELAY_SECONDS}s",
+            )
+            if not last:
                 time.sleep(INDEXING_STATE_RETRY_DELAY_SECONDS)
         else:
-            raise PyiCloudServiceNotActivatedException(
-                ("Apple iCloud Photo Library has not finished indexing yet"), None
-            )
+            # iCloud may keep answering RUNNING for a library that lists normally (#1387), or
+            # FAILED because its indexing job asks for a CPLContainerRelation* index the library
+            # doesn't have (#1361); continue only on request, and only when every answer was
+            # one of those records
+            if self.ignore_indexing_state and all_ignorable:
+                if all_running:
+                    logger.warning(
+                        "Library %s is still reported as indexing (RUNNING on all %d checks), "
+                        "continuing because of --ignore-indexing-state; "
+                        "the listing may be incomplete",
+                        self.zone_id.get("zoneName"),
+                        INDEXING_STATE_ATTEMPTS,
+                    )
+                else:
+                    logger.warning(
+                        "Library %s: iCloud's indexing check keeps failing on a missing "
+                        "CPLContainerRelation index, which the listing doesn't use (FAILED or "
+                        "RUNNING on all %d checks); continuing because of --ignore-indexing-state",
+                        self.zone_id.get("zoneName"),
+                        INDEXING_STATE_ATTEMPTS,
+                    )
+                    self.indexing_check_failed_on_missing_index = True
+                self.indexing_state_ignored = True
+            else:
+                raise PyiCloudServiceNotActivatedException(
+                    ("Apple iCloud Photo Library has not finished indexing yet"), None
+                )
 
     @property
     def albums(self) -> Dict[str, "PhotoAlbum"]:
@@ -469,7 +547,13 @@ class PhotosService(PhotoLibrary):
     This also acts as a way to access the user's primary library.
     """
 
-    def __init__(self, service_root: str, session: PyiCloudSession, params: Dict[str, Any]):
+    def __init__(
+        self,
+        service_root: str,
+        session: PyiCloudSession,
+        params: Dict[str, Any],
+        ignore_indexing_state: bool = False,
+    ):
         self.session = session
         self.params = dict(params)
         self._service_root = service_root
@@ -481,8 +565,44 @@ class PhotosService(PhotoLibrary):
 
         # Initialize as primary library
         service_endpoint = self.get_service_endpoint("private")
-        zone_id = {"zoneName": "PrimarySync"}
-        super().__init__(service_endpoint, self.params, self.session, zone_id, "private")
+        zone_id: Dict[str, Any] = {"zoneName": "PrimarySync"}
+        try:
+            super().__init__(
+                service_endpoint,
+                self.params,
+                self.session,
+                zone_id,
+                "private",
+                ignore_indexing_state=ignore_indexing_state,
+            )
+        except PyiCloudServiceNotActivatedException as error:
+            # On some accounts Apple moved the library to another zone, such as PrimarySync1,
+            # and PrimarySync no longer exists (#1361). Also list the zones (debug) when
+            # PrimarySync exists but its indexing state check fails, to see whether the same
+            # move is behind it
+            if error.code not in ("ZONE_NOT_FOUND", None):
+                raise
+            zone_ids = self._listed_zone_ids()
+            moved = (
+                self._moved_primary_zone_id(zone_ids)
+                if error.code == "ZONE_NOT_FOUND" and zone_ids is not None
+                else None
+            )
+            if moved is None:
+                raise
+            logger.warning(
+                "The ZONE_NOT_FOUND error above can be ignored: this account's photo library is "
+                "in zone %s, not PrimarySync",
+                moved["zoneName"],
+            )
+            super().__init__(
+                service_endpoint,
+                self.params,
+                self.session,
+                moved,
+                "private",
+                ignore_indexing_state=ignore_indexing_state,
+            )
 
         # TODO: Does syncToken ever change?
         # self.params.update({
@@ -506,28 +626,68 @@ class PhotosService(PhotoLibrary):
 
         return self._shared_libraries
 
+    def _listed_zone_ids(self) -> Sequence[Dict[str, Any]] | None:
+        """The private zones, logged at debug level; None when the list can't be read"""
+        try:
+            zone_ids = self._fetch_zone_ids("private")
+        except Exception as error:
+            logger.debug("Could not list the photo library zones: %s", error)
+            return None
+        logger.debug("Photo library zones: %s", ", ".join(str(z.get("zoneName")) for z in zone_ids))
+        return zone_ids
+
+    @staticmethod
+    def _moved_primary_zone_id(zone_ids: Sequence[Dict[str, Any]]) -> Dict[str, Any] | None:
+        """The zone the primary library moved to, when PrimarySync doesn't exist: the first
+        listed zone whose name starts with PrimarySync"""
+        candidates = [
+            z
+            for z in zone_ids
+            if str(z.get("zoneName", "")).startswith("PrimarySync")
+            and z.get("zoneName") != "PrimarySync"
+        ]
+        if len(candidates) > 1:
+            logger.warning(
+                "Several photo library zones could be the library (%s); using %s",
+                ", ".join(str(z["zoneName"]) for z in candidates),
+                candidates[0]["zoneName"],
+            )
+        return candidates[0] if candidates else None
+
+    def _fetch_zone_ids(self, library_type: str) -> Sequence[Dict[str, Any]]:
+        """IDs of the zones that exist: without deleted zones, and without entries that only
+        carry an error (zones/list can return those next to the healthy ones)"""
+        url = f"{self.get_service_endpoint(library_type)}/zones/list"
+        request = self.session.post(url, data="{}", headers={"Content-type": "text/plain"})
+        response = request.json()
+        return [
+            zone["zoneID"]
+            for zone in response["zones"]
+            if not zone.get("deleted")
+            and "serverErrorCode" not in zone
+            and "zoneID" in zone
+            and zone["zoneID"].get("zoneName")
+        ]
+
     def _fetch_libraries(self, library_type: str) -> Dict[str, PhotoLibrary]:
         try:
-            libraries = {}
+            libraries: Dict[str, PhotoLibrary] = {}
             service_endpoint = self.get_service_endpoint(library_type)
-            url = f"{service_endpoint}/zones/list"
-            request = self.session.post(url, data="{}", headers={"Content-type": "text/plain"})
-            response = request.json()
-            for zone in response["zones"]:
-                if not zone.get("deleted"):
-                    zone_name = zone["zoneID"]["zoneName"]
-                    service_endpoint = self.get_service_endpoint(library_type)
-                    libraries[zone_name] = PhotoLibrary(
-                        service_endpoint,
-                        self.params,
-                        self.session,
-                        zone_id=zone["zoneID"],
-                        library_type=library_type,
-                    )
-                    # obj_type='CPLAssetByAssetDateWithoutHiddenOrDeleted',
-                    # list_type="CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted",
-                    # direction="ASCENDING", query_filter=None,
-                    # zone_id=zone['zoneID'])
+            for zone_id in self._fetch_zone_ids(library_type):
+                # by name: zones/list adds fields such as ownerRecordName that the default
+                # {"zoneName": "PrimarySync"} doesn't have
+                if library_type == "private" and zone_id["zoneName"] == self.zone_id["zoneName"]:
+                    # the primary library is this object; don't check its indexing state again
+                    libraries[zone_id["zoneName"]] = self
+                    continue
+                libraries[zone_id["zoneName"]] = PhotoLibrary(
+                    service_endpoint,
+                    self.params,
+                    self.session,
+                    zone_id=zone_id,
+                    library_type=library_type,
+                    ignore_indexing_state=self.ignore_indexing_state,
+                )
         except Exception as e:
             logger.error(f"library exception: {str(e)}")
         return libraries
@@ -975,6 +1135,15 @@ class PhotoAsset:
             self._master_record["fields"]["resOriginalWidth"]["value"],
             self._master_record["fields"]["resOriginalHeight"]["value"],
         )
+
+    @property
+    def is_screenshot(self) -> bool:
+        """Whether iCloud marks the asset as a screenshot"""
+        subtype = self._asset_record.get("fields", {}).get("assetSubtypeV2", {}).get("value")
+        try:
+            return subtype is not None and int(subtype) == 3
+        except (TypeError, ValueError):
+            return False
 
     @property
     def item_type(self) -> AssetItemType | None:

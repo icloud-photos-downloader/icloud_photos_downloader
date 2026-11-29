@@ -6,7 +6,7 @@ requires = [
 build-backend = "setuptools.build_meta"
 
 [project]
-version="1.32.3"
+version="1.35.0"
 name = "icloudpd"
 description = "icloudpd is a command-line tool to download photos and videos from iCloud."
 readme = "README_PYPI.md"
@@ -101,6 +101,10 @@ addopts = "--doctest-modules"
 [tool.setuptools.packages.find]
 where = ["src"]  # list of folders that contain the packages (["."] by default)
 exclude = ["starters"]
+
+[tool.setuptools.package-data]
+# the web UI's pages and assets, for installs from source (the release binaries add them themselves)
+"icloudpd.server" = ["templates/*.html", "static/**/*"]
 
 [[tool.mypy.overrides]]
 module = ['piexif.*', 'vcr.*', 'srp.*']

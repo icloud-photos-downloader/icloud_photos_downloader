@@ -89,6 +89,7 @@ class PyiCloudService:
         client_id: str | None = None,
         with_family: bool = True,
         http_timeout: float = 30.0,
+        ignore_indexing_state: bool = False,
     ):
         self.apple_id = apple_id
         self.password_provider: Callable[[], str | None] = password_provider
@@ -97,6 +98,7 @@ class PyiCloudService:
         self.client_id: str = client_id or (f"auth-{str(uuid1()).lower()}")
         self.with_family = with_family
         self.http_timeout = http_timeout
+        self.ignore_indexing_state = ignore_indexing_state
         self.response_observer = response_observer
         self.observer_rules: Sequence[Rule] = []
 
@@ -338,8 +340,9 @@ class PyiCloudService:
 
         self._webservices = self.data["webservices"]
 
-        LOGGER.info("Authentication completed successfully")
-        LOGGER.debug(self.params)
+        # icloudpd reports the result itself; the params hold the account's dsid, which
+        # shouldn't end up in logs pasted into issues
+        LOGGER.debug("Signed in to iCloud")
 
     def _authenticate_with_token(self) -> None:
         """Authenticate using session token."""
@@ -436,19 +439,24 @@ class PyiCloudService:
                 response = self.session.post(
                     f"{self.AUTH_ENDPOINT}/signin/init", data=json.dumps(data), headers=headers
                 )
-            if response.status_code == 401:
+            # Apple also refuses with other codes (400 and -900007, #1499), with a body without salt
+            if not response.ok:
                 raise PyiCloudAPIResponseException(response.text, str(response.status_code))
+            # Step 2: server sends public key B, salt, and c to client
+            try:
+                body = response.json()
+                salt = base64.b64decode(body["salt"])
+                b = base64.b64decode(body["b"])
+                c = body["c"]
+                iterations = body["iteration"]
+                protocol = body["protocol"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise PyiCloudAPIResponseException(
+                    response.text, str(response.status_code)
+                ) from error
         except PyiCloudAPIResponseException as error:
             msg = "Failed to initiate srp authentication."
             raise PyiCloudFailedLoginException(msg, error) from error
-
-        # Step 2: server sends public key B, salt, and c to client
-        body = response.json()
-        salt = base64.b64decode(body["salt"])
-        b = base64.b64decode(body["b"])
-        c = body["c"]
-        iterations = body["iteration"]
-        protocol = body["protocol"]
 
         # Step 3: client generates session key M1 and M2 with salt and b, sends to server
         srp_password.set_encrypt_info(protocol, salt, iterations)
@@ -1086,7 +1094,12 @@ class PyiCloudService:
         """Gets the 'Photo' service."""
         if not self._photos:
             service_root = self._get_webservice_url("ckdatabasews")
-            self._photos = PhotosService(service_root, self.session, self.params)
+            self._photos = PhotosService(
+                service_root,
+                self.session,
+                self.params,
+                ignore_indexing_state=self.ignore_indexing_state,
+            )
         return self._photos
 
     def __unicode__(self) -> str:

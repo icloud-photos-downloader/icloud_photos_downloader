@@ -1,12 +1,16 @@
 #!/usr/bin/env python
 """Main script that uses Click to parse command-line arguments"""
 
+import copy
 import datetime
+import fnmatch
 import getpass
 import itertools
 import json
 import logging
+import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -33,6 +37,7 @@ from keyring.errors import KeyringError
 from requests.exceptions import (
     ChunkedEncodingError,
     ContentDecodingError,
+    RequestException,
     StreamConsumedError,
     UnrewindableBodyError,
 )
@@ -40,8 +45,9 @@ from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 from tzlocal import get_localzone
 
-from foundation.core import compose, identity, map_, partial_1_1
+from foundation.core import identity, map_, partial_1_1
 from icloudpd import download, exif_datetime
+from icloudpd.activity import activity_log
 from icloudpd.authentication import authenticator
 from icloudpd.autodelete import autodelete_photos
 from icloudpd.autodelete_manifest import AutoDeleteManifest
@@ -63,6 +69,7 @@ from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
     PyiCloudAPIResponseException,
     PyiCloudConnectionErrorException,
+    PyiCloudException,
     PyiCloudFailedLoginException,
     PyiCloudFailedMFAException,
     PyiCloudServiceNotActivatedException,
@@ -76,6 +83,7 @@ from pyicloud_ipd.services.photos import (
     PhotoAlbum,
     PhotoAsset,
     PhotoLibrary,
+    apply_file_match_policy,
 )
 from pyicloud_ipd.utils import (
     disambiguate_filenames,
@@ -165,6 +173,59 @@ def update_password_status_in_webui(status_exchange: StatusExchange, _u: str, _p
     status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
 
 
+# Apple's code when it refuses the password (#1348, #1240)
+WRONG_PASSWORD_CODE = "-20101"
+
+
+def apple_service_error(error: PyiCloudFailedLoginException) -> Tuple[str, str] | None:
+    """Apple's own message and code for a refused sign-in, when its answer has them"""
+    cause = next(
+        (arg for arg in error.args[1:] if isinstance(arg, PyiCloudAPIResponseException)), None
+    )
+    if cause is None:
+        return None
+    try:
+        service_error = json.loads(cause.reason)["serviceErrors"][0]
+        message = service_error.get("message")
+        code = service_error.get("code") or cause.code
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+    if not message:
+        return None
+    return str(message), str(code)
+
+
+def apple_sign_in_error(error: PyiCloudFailedLoginException) -> str:
+    """One readable line for a failed sign-in, with Apple's own message when it gave one (#1348)"""
+    message = str(error.args[0]) if error.args else "Sign-in failed"
+    service_error = apple_service_error(error)
+    if service_error is not None:
+        apple_message, apple_code = service_error
+        return f'{message} Apple says: "{apple_message}" ({apple_code})'
+    cause = next(
+        (arg for arg in error.args[1:] if isinstance(arg, PyiCloudAPIResponseException)), None
+    )
+    if cause is None:
+        return message
+    return f"{message} Apple's answer: {cause}"
+
+
+def log_sign_in_hints(
+    logger: logging.Logger, user_config: UserConfig, error: PyiCloudFailedLoginException
+) -> None:
+    """What to try after Apple refused the password"""
+    if error.password_provider == PasswordProvider.KEYRING.value:
+        logger.info(
+            "The password came from the keyring and may be out of date; remove it with "
+            "`icloud --username %s --delete-from-keyring` and run icloudpd again to enter it",
+            user_config.username,
+        )
+    logger.info(
+        "If the password is right, deleting the saved session in %s and signing in again can help",
+        os.path.expanduser(user_config.cookie_directory),
+    )
+
+
 def update_auth_error_in_webui(status_exchange: StatusExchange, error: str) -> bool:
     return status_exchange.set_error(error)
 
@@ -233,21 +294,38 @@ def create_logger(config: GlobalConfig) -> logging.Logger:
         stream=sys.stdout,
     )
     logger = logging.getLogger("icloudpd")
+    library_logger = logging.getLogger("pyicloud_ipd")
     if config.only_print_filenames:
         logger.disabled = True
+        # stdout is the list of filenames: only the library's warnings and errors, as before
+        # (set explicitly, because the logger instances are shared between tests)
+        library_logger.setLevel(logging.WARNING)
+        logging.getLogger("pyicloud_ipd.http").setLevel(logging.NOTSET)
+        logging.getLogger("pyicloud_ipd.session").setLevel(logging.NOTSET)
     else:
         # Need to make sure disabled is reset to the correct value,
         # because the logger instance is shared between tests.
         logger.disabled = False
         if config.log_level == LogLevel.DEBUG:
-            logger.setLevel(logging.DEBUG)
+            level = logging.DEBUG
         elif config.log_level == LogLevel.INFO:
-            logger.setLevel(logging.INFO)
+            level = logging.INFO
         elif config.log_level == LogLevel.ERROR:
-            logger.setLevel(logging.ERROR)
+            level = logging.ERROR
         else:
             # Developer's error - not an exhaustive match
             raise ValueError(f"Unsupported logging level {config.log_level}")
+        logger.setLevel(level)
+        # The iCloud library logs under its own name; without a level it stays at WARNING and
+        # its debug lines (e.g. the indexing state retries) never show (#1488)
+        library_logger.setLevel(level)
+        # Per request it logs the request, the response headers and body (session tokens) and
+        # that it saved the session: keep that out of the output, also at the default debug level.
+        # This holds the whole pyicloud_ipd.session logger at INFO on purpose: its only debug
+        # lines are the two per-request "saved" lines
+        quiet = max(level, logging.INFO)
+        logging.getLogger("pyicloud_ipd.http").setLevel(quiet)
+        logging.getLogger("pyicloud_ipd.session").setLevel(quiet)
     return logger
 
 
@@ -265,10 +343,20 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
         provider == PasswordProvider.WEBUI for provider in global_config.password_providers
     )
 
+    if global_config.webui_api and not needs_web_server:
+        logger.warning(
+            "--webui-api has no effect: the web server only starts when 'webui' is the MFA provider "
+            "or a password provider"
+        )
+
     # Start web server ONCE if needed, outside all loops
     if needs_web_server:
         logger.info("Starting web server for WebUI authentication...")
-        server_thread = Thread(target=serve_app, daemon=True, args=[logger, shared_status_exchange])
+        server_thread = Thread(
+            target=serve_app,
+            daemon=True,
+            args=[logger, shared_status_exchange, global_config.webui_host],
+        )
         server_thread.start()
 
     for user_config in user_configs:
@@ -276,11 +364,12 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
             logger.warning(warning)
 
     # Check if we're in watch mode
+    activity_log.enabled = global_config.webui_api and needs_web_server
     watch_interval = global_config.watch_with_interval
 
     if not watch_interval:
         # No watch mode - process each user once and exit
-        return _process_all_users_once(global_config, user_configs, logger, shared_status_exchange)
+        return _run_pass(global_config, user_configs, logger, shared_status_exchange)
     else:
         # Watch mode - infinite loop processing all users, then wait
         skip_bar = not os.environ.get("FORCE_TQDM") and (
@@ -291,9 +380,7 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
 
         while True:
             # Process all user configs in this iteration
-            result = _process_all_users_once(
-                global_config, user_configs, logger, shared_status_exchange
-            )
+            result = _run_pass(global_config, user_configs, logger, shared_status_exchange)
 
             # If any critical operation (auth-only, list commands) succeeded, exit
             if result == 0:
@@ -329,6 +416,22 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
                     shared_status_exchange.get_progress().reset()
                     break
                 time.sleep(1)
+
+
+def _run_pass(
+    global_config: GlobalConfig,
+    user_configs: Sequence[UserConfig],
+    logger: logging.Logger,
+    shared_status_exchange: StatusExchange,
+) -> int:
+    """One pass over all users, flagged as running for the status API (also during sign-in and listing)."""
+    progress = shared_status_exchange.get_progress()
+    progress.waiting = 0  # the wait of the previous interval is over
+    progress.running = True
+    try:
+        return _process_all_users_once(global_config, user_configs, logger, shared_status_exchange)
+    finally:
+        progress.running = False
 
 
 def _process_all_users_once(
@@ -416,6 +519,8 @@ def _process_all_users_once(
                 user_config.skip_created_after,
                 user_config.skip_photos,
                 filename_builder,
+                skip_screenshots=user_config.skip_screenshots,
+                exclude_filenames=user_config.exclude_filenames,
             )
 
             downloader = (
@@ -436,6 +541,11 @@ def _process_all_users_once(
                     lp_filename_generator,
                     filename_builder,
                     user_config.align_raw,
+                    temp_suffix=user_config.temp_suffix,
+                    xmp_sidecar_only=user_config.xmp_sidecar_only,
+                    live_photo_directory=user_config.live_photo_directory,
+                    screenshot_directory=user_config.screenshot_directory,
+                    video_directory=user_config.video_directory,
                 )
                 if user_config.directory is not None
                 else (lambda _s, _c, _p: NOT_DOWNLOADED)
@@ -547,7 +657,7 @@ def load_auto_delete_manifest(
 
 
 def keep_icloud_recent_days_warnings(user_config: UserConfig) -> List[str]:
-    """Options that stop the run early leave the remaining assets unchecked for deletion"""
+    """Options that leave assets in iCloud that --keep-icloud-recent-days would otherwise delete"""
     if user_config.keep_icloud_recent_days is None:
         return []
     warnings = []
@@ -560,6 +670,11 @@ def keep_icloud_recent_days_warnings(user_config: UserConfig) -> List[str]:
         warnings.append(
             f"--keep-icloud-recent-days is used with --until-found {user_config.until_found}: "
             "assets after the point where the run stops are not deleted from iCloud"
+        )
+    if user_config.skip_live_photos:
+        warnings.append(
+            "--keep-icloud-recent-days is used with --skip-live-photos: Live Photos are not "
+            "deleted from iCloud, since their video is not downloaded"
         )
     return warnings
 
@@ -616,6 +731,13 @@ def _(offset: datetime.timedelta) -> datetime.datetime:
     return datetime.datetime.now(get_localzone()) - offset
 
 
+def matches_exclude_filename(filename: str, patterns: Sequence[str]) -> bool:
+    """Whether the filename matches one of the --exclude-filename patterns, ignoring case"""
+    return any(
+        re.match(fnmatch.translate(pattern), filename, flags=re.IGNORECASE) for pattern in patterns
+    )
+
+
 def where_builder(
     logger: logging.Logger,
     skip_videos: bool,
@@ -624,12 +746,19 @@ def where_builder(
     skip_photos: bool,
     filename_builder: Callable[[PhotoAsset], str],
     photo: PhotoAsset,
+    *,
+    skip_screenshots: bool = False,
+    exclude_filenames: Sequence[str] = (),
 ) -> bool:
     if skip_videos and photo.item_type == AssetItemType.MOVIE:
         logger.debug(asset_type_skip_message(AssetItemType.IMAGE, filename_builder, photo))
         return False
     if skip_photos and photo.item_type == AssetItemType.IMAGE:
         logger.debug(asset_type_skip_message(AssetItemType.MOVIE, filename_builder, photo))
+        return False
+
+    if skip_screenshots and photo.is_screenshot:
+        logger.debug(f"Skipping {filename_builder(photo)}, as it is a screenshot.")
         return False
 
     if skip_created_before is not None:
@@ -642,6 +771,12 @@ def where_builder(
         temp_created_after = offset_to_datetime(skip_created_after)
         if photo.created > temp_created_after:
             logger.debug(skip_created_after_message(temp_created_after, photo, filename_builder))
+            return False
+
+    if exclude_filenames:
+        filename = filename_builder(photo)
+        if matches_exclude_filename(filename, exclude_filenames):
+            logger.debug(f"Skipping {filename}, as it matches --exclude-filename.")
             return False
 
     return True
@@ -698,6 +833,11 @@ def download_builder(
     photo: PhotoAsset,
     *,
     inspect_only: bool = False,
+    temp_suffix: str = ".part",
+    xmp_sidecar_only: bool = False,
+    live_photo_directory: str | None = None,
+    screenshot_directory: str | None = None,
+    video_directory: str | None = None,
 ) -> DownloadResult:
     """Download files, or inspect their selected paths without writing or fetching media."""
 
@@ -755,12 +895,22 @@ def download_builder(
         print("Include a link to the Gist in your issue, so that we can see what went wrong.\n")
         return NOT_DOWNLOADED
 
-    download_dir = os.path.normpath(os.path.join(directory, date_path))
+    if photo.is_screenshot and screenshot_directory:
+        base_target_dir = screenshot_directory
+    elif photo.item_type == AssetItemType.MOVIE and video_directory:
+        base_target_dir = video_directory
+    else:
+        base_target_dir = directory
+    download_dir = os.path.normpath(os.path.join(base_target_dir, date_path))
     success = False
     created_paths: list[str] = []
     expected_paths: list[str] = []
     # nothing is written in --only-print-filenames mode
     present = not only_print_filenames and not inspect_only
+    # --until-found counts photos, not files: with several sizes, a photo counts once when
+    # all its files are already there
+    found_existing = False
+    found_missing = False
 
     for download_size in primary_sizes:
         if download_size not in versions and download_size != AssetVersionSize.ORIGINAL:
@@ -777,6 +927,17 @@ def download_builder(
             if AssetVersionSize.ORIGINAL in primary_sizes:
                 continue  # that should avoid double download for original
             download_size = AssetVersionSize.ORIGINAL
+
+        if download_size not in versions:
+            # iCloud lists some assets without an original (e.g. damaged or never fully
+            # uploaded); skip them instead of stopping the whole run with a KeyError
+            logger.error(
+                "%s size does not exist for %s. Skipping...",
+                download_size.value,
+                filename_builder(photo),
+            )
+            present = False
+            continue
 
         version = versions[download_size]
         photo_filename = filename_builder(photo)
@@ -808,17 +969,31 @@ def download_builder(
             file_exists = os.path.isfile(original_download_path)
 
         if file_exists:
-            if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
+            # With --xmp-sidecar-only nothing is downloaded, so a local copy of a different
+            # size (an export, say) must keep the plain name and get the sidecar
+            if (
+                file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
+                and not xmp_sidecar_only
+            ):
                 # for later: this crashes if download-size medium is specified
                 file_size = os.stat(original_download_path or download_path).st_size
                 photo_size = version.size
-                if file_size != photo_size:
+                if file_size != photo_size and not (
+                    set_exif_datetime
+                    and exif_datetime.has_own_exif_date(
+                        logger,
+                        original_download_path or download_path,
+                        created_date.strftime("%Y:%m:%d %H:%M:%S"),
+                        file_size,
+                        photo_size,
+                    )
+                ):
                     download_path = (f"-{photo_size}.").join(download_path.rsplit(".", 1))
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
                     file_exists = os.path.isfile(download_path)
             if file_exists:
-                counter.increment()
+                found_existing = True
                 logger.debug("%s already exists", truncate_middle(download_path, 96))
 
         expected_paths.append(
@@ -826,8 +1001,12 @@ def download_builder(
         )
 
         if not file_exists and not inspect_only:
+            found_missing = True
             counter.reset()
-            if only_print_filenames:
+            if xmp_sidecar_only:
+                # only the sidecar is written; without the media file the asset is not kept locally
+                present = False
+            elif only_print_filenames:
                 print(download_path)
             else:
                 truncated_path = truncate_middle(download_path, 96)
@@ -842,6 +1021,7 @@ def download_builder(
                     version,
                     download_size,
                     filename_builder,
+                    temp_suffix,
                 )
                 success = download_result
                 present = present and download_result
@@ -871,17 +1051,25 @@ def download_builder(
                     logger.info("Downloaded %s", truncated_path)
                     if not dry_run:
                         created_paths.append(download_path)
+                        activity_log.record_download(download_path)
 
         if xmp_sidecar and not only_print_filenames:
             expected_paths.append(download_path + ".xmp")
             if not inspect_only:
+                if xmp_sidecar_only and not dry_run:
+                    os.makedirs(download_dir, exist_ok=True)
                 sidecar_existed = os.path.lexists(download_path + ".xmp")
-                generate_xmp_file(logger, download_path, photo._asset_record, dry_run)
+                generate_xmp_file(
+                    logger, download_path, photo._asset_record, dry_run, download_size
+                )
                 if not dry_run and not sidecar_existed and os.path.isfile(download_path + ".xmp"):
                     created_paths.append(download_path + ".xmp")
 
+    if found_existing and not found_missing:
+        counter.increment()
+
     # Also download the live photo if present
-    if not skip_live_photos:
+    if not skip_live_photos and not xmp_sidecar_only:
         lp_size = live_photo_size
         photo_versions_with_policy = photo.versions_with_raw_policy(raw_policy)
         if lp_size in photo_versions_with_policy:
@@ -902,7 +1090,13 @@ def download_builder(
                 )
             else:
                 pass
-            lp_download_path = os.path.join(download_dir, lp_filename)
+            # --live-photo-directory keeps the videos apart, with the same folder structure (#94)
+            lp_download_dir = (
+                os.path.normpath(os.path.join(live_photo_directory, date_path))
+                if live_photo_directory
+                else download_dir
+            )
+            lp_download_path = os.path.join(lp_download_dir, lp_filename)
 
             if inspect_only:
                 expected_paths.append(lp_download_path)
@@ -955,6 +1149,7 @@ def download_builder(
                         version,
                         lp_size,
                         filename_builder,
+                        temp_suffix,
                     )
                     success = download_result and success
                     present = present and download_result
@@ -962,6 +1157,7 @@ def download_builder(
                         logger.info("Downloaded %s", truncated_path)
                         if not dry_run:
                             created_paths.append(lp_download_path)
+                            activity_log.record_download(lp_download_path)
                 expected_paths.append(lp_download_path)
         elif any(isinstance(size, LivePhotoVersionSize) for size in photo_versions_with_policy):
             # a live photo without the requested video size: the video is not kept locally
@@ -979,8 +1175,8 @@ def delete_photo(
     library_object: PhotoLibrary,
     photo: PhotoAsset,
     filename_builder: Callable[[PhotoAsset], str],
-) -> None:
-    """Delete a photo from the iCloud account."""
+) -> bool:
+    """Delete a photo from the iCloud account. Returns False if iCloud asked to try again later."""
     clean_filename_local = filename_builder(photo)
     logger.debug("Deleting %s in iCloud...", clean_filename_local)
     url = (
@@ -1005,8 +1201,19 @@ def delete_photo(
             "zoneID": library_object.zone_id,
         }
     )
-    library_object.session.post(url, data=post_data, headers={"Content-type": "application/json"})
+    try:
+        library_object.session.post(
+            url, data=post_data, headers={"Content-type": "application/json"}
+        )
+    except PyiCloudAPIResponseException as error:
+        # e.g. "Sync zone CAS Op-Lock failed" when another change to the library happened at
+        # the same time (#1283); the photo stays in iCloud and the run goes on
+        if error.code != "TRY_AGAIN_LATER":
+            raise
+        logger.error("Could not delete %s in iCloud: %s", clean_filename_local, error)
+        return False
     logger.info("Deleted %s in iCloud", clean_filename_local)
+    return True
 
 
 def delete_photo_dry_run(
@@ -1014,7 +1221,7 @@ def delete_photo_dry_run(
     library_object: PhotoLibrary,
     photo: PhotoAsset,
     filename_builder: Callable[[PhotoAsset], str],
-) -> None:
+) -> bool:
     """Dry run for deleting a photo from the iCloud"""
     filename = filename_builder(photo)
     logger.info(
@@ -1022,6 +1229,315 @@ def delete_photo_dry_run(
         filename,
         library_object.zone_id["zoneName"],
     )
+    return True
+
+
+DELETE_LIST_DATE_TOLERANCE_SECONDS = 120
+
+
+class DeleteEntry(NamedTuple):
+    """One line of a `--delete-list` file."""
+
+    name: str
+    size: int
+    timestamp: float | None
+    line: int
+
+    @property
+    def key(self) -> str:
+        return self.name.upper()
+
+
+MIN_UNIX_TIMESTAMP = 1_000_000_000  # 2001-09-09; anything smaller is not a plausible photo date
+MAX_UNIX_TIMESTAMP = 4_102_444_800  # 2100-01-01; anything larger is not either, and may overflow
+
+
+def parse_delete_list_date(raw_date: str) -> float:
+    """A unix timestamp (seconds) or an ISO 8601 date and time with a UTC offset or `Z`."""
+    try:
+        timestamp = float(raw_date)
+    except ValueError:
+        pass
+    else:
+        if (
+            not math.isfinite(timestamp)
+            or not MIN_UNIX_TIMESTAMP <= timestamp <= MAX_UNIX_TIMESTAMP
+        ):
+            raise ValueError(
+                f"DATE {raw_date!r} is not a unix timestamp in seconds between 2001 and 2100 "
+                "(a date such as 20240101 must be written as 2024-01-01T00:00:00Z)"
+            )
+        return timestamp
+    try:
+        parsed = datetime.datetime.fromisoformat(raw_date)
+    except ValueError:
+        raise ValueError(f"invalid DATE {raw_date!r}") from None
+    if parsed.tzinfo is None:
+        raise ValueError(
+            f"DATE {raw_date!r} has no UTC offset; write it like 2024-01-31T14:05:09+01:00 or ...Z"
+        )
+    try:
+        timestamp = parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        raise ValueError(f"DATE {raw_date!r} is out of range") from None
+    if not MIN_UNIX_TIMESTAMP <= timestamp <= MAX_UNIX_TIMESTAMP:
+        raise ValueError(f"DATE {raw_date!r} is not between 2001 and 2100")
+    return timestamp
+
+
+def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry]:
+    """Parse `FILENAME<TAB>SIZE<TAB>DATE` lines.
+
+    DATE is a unix timestamp or an ISO 8601 date and time with a UTC offset. An asset only matches if its own
+    date is within DELETE_LIST_DATE_TOLERANCE_SECONDS of it, and the asset is found without reading the whole
+    library. A line without DATE is an error unless `allow_undated` is set: it would match by name and size
+    alone, which can be a different photo once the intended one is gone, and needs the whole library read.
+    Every line is kept: two lines with the same name and size may be two different photos.
+    """
+    entries: List[DeleteEntry] = []
+    with open(path, encoding="utf-8-sig") as f:
+        for number, line in enumerate(f, start=1):
+            line = line.rstrip("\r\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) not in (2, 3) or not parts[0].strip() or not parts[1].strip().isdigit():
+                raise ValueError(
+                    f"{path}:{number}: expected FILENAME<TAB>SIZE<TAB>DATE, got {line!r}"
+                )
+            timestamp: float | None = None
+            if len(parts) == 3 and parts[2].strip():
+                try:
+                    timestamp = parse_delete_list_date(parts[2].strip())
+                except ValueError as error:
+                    raise ValueError(f"{path}:{number}: {error}") from None
+            elif not allow_undated:
+                raise ValueError(
+                    f"{path}:{number}: no DATE (a line without it can match another photo with the same "
+                    "name and size; add the date or use --delete-list-allow-undated)"
+                )
+            entries.append(DeleteEntry(parts[0].strip(), int(parts[1]), timestamp, number))
+    return entries
+
+
+def _asset_names(asset: PhotoAsset) -> set[str]:
+    """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
+    (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
+    plain = asset.filename
+    return {
+        plain.upper(),
+        apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain).upper(),
+    }
+
+
+def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
+    """Name and size must be equal, and so must the date (within the tolerance) when the line has one."""
+    if asset.size != entry.size or entry.key not in _asset_names(asset):
+        return False
+    if entry.timestamp is None:
+        return True
+    return abs(asset.asset_date.timestamp() - entry.timestamp) <= DELETE_LIST_DATE_TOLERANCE_SECONDS
+
+
+def _rank_date(
+    album: PhotoAlbum, rank: int, cache: Dict[int, float | None] | None = None
+) -> float | None:
+    """Asset date (unix seconds) of the asset at the given position, None past the end.
+    Every lookup is a network request, so results can be remembered in `cache`."""
+    if cache is not None and rank in cache:
+        return cache[rank]
+    page = copy.copy(album)
+    page.offset = rank
+    page.page_size = 1
+    asset = next(page.photos, None)
+    date = None if asset is None else asset.asset_date.timestamp()
+    if cache is not None:
+        cache[rank] = date
+    return date
+
+
+def _first_rank_at_or_before(
+    album: PhotoAlbum,
+    total: int,
+    timestamp: float,
+    cache: Dict[int, float | None] | None = None,
+    low: int = 0,
+) -> int:
+    """Binary search. The library is ordered newest first; returns the first position whose
+    asset date is <= timestamp. Positions below `low` are known to be newer."""
+    high = total
+    while low < high:
+        middle = (low + high) // 2
+        date = _rank_date(album, middle, cache)
+        if date is None or date <= timestamp:
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+def _assets_around(
+    album: PhotoAlbum,
+    total: int,
+    timestamp: float,
+    cache: Dict[int, float | None] | None = None,
+    low: int = 0,
+) -> Iterable[PhotoAsset]:
+    """Assets whose date is within the tolerance of timestamp, found without scanning everything."""
+    tolerance = DELETE_LIST_DATE_TOLERANCE_SECONDS
+    start = max(0, _first_rank_at_or_before(album, total, timestamp + tolerance, cache, low) - 5)
+    page = copy.copy(album)
+    page.offset = start
+    for asset in page.photos:
+        if asset.asset_date.timestamp() < timestamp - tolerance:
+            break
+        yield asset
+
+
+def delete_from_list(
+    logger: logging.Logger,
+    library_object: PhotoLibrary,
+    list_path: str,
+    max_entries: int,
+    dry_run: bool,
+    filename_builder: Callable[[PhotoAsset], str],
+    allow_undated: bool = False,
+) -> int:
+    """Delete from iCloud the assets listed in a file (matched by original filename, size and date).
+
+    Returns 0 only when every line was dealt with; entries that are not found, ambiguous or refused by iCloud
+    give 1. The last log line is a summary with the counts."""
+    entries = read_delete_list(list_path, allow_undated)
+    if len(entries) == 0:
+        logger.info("Delete list %s is empty", list_path)
+        return 0
+    if len(entries) > max_entries:
+        logger.error(
+            "Delete list has %d entries, more than --delete-list-max %d. Refusing to run",
+            len(entries),
+            max_entries,
+        )
+        return 1
+
+    album = library_object.all
+    wanted = {(entry.key, entry.size) for entry in entries}
+    seen: Dict[str, PhotoAsset] = {}  # assets with the name and size of some line, by id
+
+    def consider(asset: PhotoAsset) -> None:
+        if any((name, asset.size) in wanted for name in _asset_names(asset)):
+            seen[asset.id] = asset
+
+    dated = [entry for entry in entries if entry.timestamp is not None]
+    missing: List[DeleteEntry] = []  # dated entries the search by date did not find
+    if dated:
+        # Deleted photos are usually among the newest, so one request for the first page (the newest
+        # ~100 assets) answers most lists. Only entries older than that page need the binary search.
+        head_page = copy.copy(album)
+        head_page.offset = 0
+        head_page.page_size = 100
+        head = list(itertools.islice(head_page.photos, 100))
+        for asset in head:
+            consider(asset)
+        oldest_in_head = head[-1].asset_date.timestamp() if head else None
+
+        tolerance = DELETE_LIST_DATE_TOLERANCE_SECONDS
+        rank_dates: Dict[int, float | None] = {}
+        total: int | None = None
+        for entry in dated:
+            assert entry.timestamp is not None
+            if oldest_in_head is not None and entry.timestamp - tolerance >= oldest_in_head:
+                continue  # everything near this date is in the first page already
+            if total is None:
+                total = len(album)
+            for asset in _assets_around(album, total, entry.timestamp, rank_dates, low=len(head)):
+                consider(asset)
+        missing = [
+            entry
+            for entry in dated
+            if not any(_entry_matches(entry, asset) for asset in seen.values())
+        ]
+
+    read_everything = False
+    if len(dated) < len(entries):
+        logger.info("Some entries have no date, scanning the whole iCloud library...")
+        read_everything = True
+    elif missing:
+        # The search by date assumes that iCloud lists the library newest first by capture date, and nothing
+        # guarantees that (a photo imported later with an old capture date may sit elsewhere). So an entry
+        # that is not found is looked for in the whole library before it is reported as missing.
+        logger.warning(
+            "%d of %d entries not found near their date (first: line %d, %s %d), "
+            "reading the whole iCloud library; it is not necessarily ordered by capture date",
+            len(missing),
+            len(dated),
+            missing[0].line,
+            missing[0].name,
+            missing[0].size,
+        )
+        read_everything = True
+    if read_everything:
+        for scanned, asset in enumerate(album, start=1):
+            consider(asset)
+            if scanned % 2000 == 0:
+                logger.info("Scanned %d assets...", scanned)
+
+    deleted = not_found = failed = ambiguous = 0
+    requested: Dict[str, int] = {}  # asset id -> the line that asked for it
+    for entry in entries:
+        found = [asset for asset in seen.values() if _entry_matches(entry, asset)]
+        described = f"{entry.name} {entry.size}" + (
+            " taken "
+            + datetime.datetime.fromtimestamp(entry.timestamp, datetime.UTC).isoformat(
+                timespec="seconds"
+            )
+            if entry.timestamp is not None
+            else ""
+        )
+        if len(found) == 1:
+            asset = found[0]
+            if asset.id in requested:
+                logger.warning(
+                    "Line %d is the same photo as line %d, nothing more to do: %s",
+                    entry.line,
+                    requested[asset.id],
+                    described,
+                )
+                continue
+            requested[asset.id] = entry.line
+            if dry_run:
+                delete_photo_dry_run(logger, library_object, asset, filename_builder)
+                deleted += 1
+            else:
+                try:
+                    done = delete_photo(logger, library_object, asset, filename_builder)
+                except (PyiCloudException, RequestException) as error:
+                    # one failing entry must not end the run without the summary and the exit code
+                    logger.error("Could not delete %s (line %d): %s", described, entry.line, error)
+                    done = False
+                if done:
+                    deleted += 1
+                else:
+                    failed += 1
+        elif len(found) == 0:
+            logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
+            not_found += 1
+        else:
+            logger.warning(
+                "Ambiguous, %d assets in iCloud match (line %d): %s. Skipping",
+                len(found),
+                entry.line,
+                described,
+            )
+            ambiguous += 1
+    logger.info(
+        "Delete list summary: %s=%d not_found=%d failed=%d ambiguous=%d",
+        "would_delete" if dry_run else "deleted",
+        deleted,
+        not_found,
+        failed,
+        ambiguous,
+    )
+    return 0 if not_found == failed == ambiguous == 0 else 1
 
 
 def dump_responses(dumper: Callable[[Any], None], responses: List[Mapping[str, Any]]) -> None:
@@ -1061,6 +1577,7 @@ def core_single_run(
         or global_config.no_progress_bar
         or not sys.stdout.isatty()
     )
+    listing_incomplete = False
     while True:  # retry loop (not watch - only for immediate retries)
         prune_snapshot: PruneSnapshot | None = None
         captured_responses: List[Mapping[str, Any]] = []
@@ -1084,6 +1601,7 @@ def core_single_run(
                 user_config.cookie_directory,
                 os.environ.get("CLIENT_ID"),
                 user_config.adp_web_access,
+                user_config.ignore_indexing_state,
             )
 
             # dump captured responses for debugging
@@ -1110,6 +1628,10 @@ def core_single_run(
                         library_object: PhotoLibrary = icloud.photos.private_libraries[
                             user_config.library
                         ]
+                    elif user_config.library == "PrimarySync":
+                        # the default: on accounts whose library moved to another zone, such as
+                        # PrimarySync1 (#1361), the primary library is that zone
+                        library_object = icloud.photos
                     elif user_config.library in icloud.photos.shared_libraries:
                         library_object = icloud.photos.shared_libraries[user_config.library]
                     else:
@@ -1117,6 +1639,20 @@ def core_single_run(
                         return 1
                 else:
                     library_object = icloud.photos
+
+                if user_config.delete_list is not None:
+                    return delete_from_list(
+                        logger,
+                        library_object,
+                        str(user_config.delete_list),
+                        user_config.delete_list_max,
+                        user_config.dry_run,
+                        create_filename_builder(
+                            user_config.file_match_policy,
+                            build_filename_cleaner(user_config.keep_unicode_in_filenames),
+                        ),
+                        user_config.delete_list_allow_undated,
+                    )
 
                 if user_config.list_albums:
                     print("Albums:")
@@ -1146,7 +1682,10 @@ def core_single_run(
                             try:
                                 scope = download_scope(global_config, user_config, library_object)
                                 prune_snapshot = PruneSnapshot(
-                                    directory, scope, user_config.dry_run
+                                    directory,
+                                    scope,
+                                    user_config.dry_run,
+                                    temp_suffix=user_config.temp_suffix,
                                 )
                             except Exception as error:
                                 logger.warning("Skipping orphan pruning: %s", error)
@@ -1178,8 +1717,9 @@ def core_single_run(
                     def sum_(inp: Iterable[int]) -> int:
                         return sum(inp)
 
-                    photos_count: int | None = compose(sum_, album_lengths)(albums)
-                    for photo_album in albums:
+                    album_sizes = list(album_lengths(albums))
+                    photos_count: int | None = sum_(album_sizes)
+                    for photo_album, album_size in zip(albums, album_sizes, strict=True):
                         photos_enumerator: Iterable[PhotoAsset] = photo_album
 
                         # Optional: Only download the x most recent photos.
@@ -1356,6 +1896,22 @@ def core_single_run(
                                             debug_filename,
                                             age_days,
                                         )
+                                    elif user_config.skip_live_photos and any(
+                                        isinstance(size, LivePhotoVersionSize)
+                                        for size in item.versions
+                                    ):
+                                        # its video was not downloaded, so deleting the asset
+                                        # would lose the video
+                                        logger.debug(
+                                            "Not deleting %s from iCloud: it is a Live Photo and --skip-live-photos did not download its video",
+                                            build_filename_with_policies(
+                                                user_config.file_match_policy,
+                                                build_filename_cleaner(
+                                                    user_config.keep_unicode_in_filenames
+                                                ),
+                                                item,
+                                            ),
+                                        )
                                     elif download_result.present:
                                         should_delete = True
                                     elif not global_config.only_print_filenames:
@@ -1379,14 +1935,14 @@ def core_single_run(
                                         user_config.file_match_policy, filename_cleaner_for_delete
                                     )
                                     if user_config.dry_run:
-                                        delete_photo_dry_run(
+                                        deleted = delete_photo_dry_run(
                                             logger,
                                             library_object,
                                             item,
                                             filename_builder_for_delete,
                                         )
                                     else:
-                                        delete_photo(
+                                        deleted = delete_photo(
                                             logger,
                                             library_object,
                                             item,
@@ -1394,7 +1950,9 @@ def core_single_run(
                                         )
 
                                     # retrier(delete_local, error_handler)
-                                    photo_album.increment_offset(-1)
+                                    # a dry run deletes nothing, so the next page still starts after this asset
+                                    if deleted and not user_config.dry_run:
+                                        photo_album.increment_offset(-1)
 
                                 photos_counter += 1
                                 status_exchange.get_progress().photos_counter = photos_counter
@@ -1406,10 +1964,18 @@ def core_single_run(
                                 break
 
                         if global_config.only_print_filenames:
-                            return 0
+                            # go on with the next album; nothing is deleted below
+                            status_exchange.get_progress().reset()
+                            continue
                         else:
                             pass
 
+                        # iCloud said beforehand how many assets the album holds. The listing
+                        # stops at the first empty page, so an empty page halfway would otherwise
+                        # end the run as if everything was downloaded (#1390)
+                        listed_everything = (
+                            user_config.recent is None and user_config.until_found is None
+                        )
                         if status_exchange.get_progress().cancel:
                             auto_delete_complete = False
                             prune_complete = False
@@ -1417,6 +1983,17 @@ def core_single_run(
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
                             )
+                        elif listed_everything and photos_counter < album_size:
+                            prune_complete = False
+                            listing_incomplete = True
+                            where = f"album {photo_album}" if str(photo_album) else "the library"
+                            message = (
+                                f"iCloud listed only {photos_counter} of {album_size} items in "
+                                f"{where}; the listing ended early, so not everything was "
+                                "downloaded. Run icloudpd again to download the rest"
+                            )
+                            logger.error(message)
+                            status_exchange.get_progress().photos_last_message = message
                         else:
                             if user_config.skip_photos or user_config.skip_videos:
                                 photo_video_phrase = (
@@ -1424,8 +2001,39 @@ def core_single_run(
                                 )
                             else:
                                 photo_video_phrase = "photos and videos"
-                            message = f"All {photo_video_phrase} have been downloaded"
-                            logger.info(message)
+                            if (
+                                user_config.ignore_indexing_state
+                                and library_object.indexing_check_failed_on_missing_index
+                            ):
+                                # a run without the option never gets past this check, so
+                                # don't suggest one (#1361)
+                                message = (
+                                    f"All {photo_video_phrase} that iCloud listed have been "
+                                    "downloaded. iCloud's indexing check keeps failing on a "
+                                    "missing index that the listing doesn't use, so "
+                                    "--ignore-indexing-state is needed on every run for this "
+                                    "library"
+                                )
+                                # expected on every run for these accounts, and the startup
+                                # warning already says the check is bypassed (#1361)
+                                logger.info(message)
+                            elif (
+                                user_config.ignore_indexing_state
+                                and library_object.indexing_state_ignored
+                            ):
+                                # the warning at the start is easy to miss in an unattended
+                                # run; the last line must not claim a complete download (#1387)
+                                message = (
+                                    f"All {photo_video_phrase} that iCloud listed have been "
+                                    "downloaded, but the listing may be incomplete: iCloud still "
+                                    "reported the library as indexing and --ignore-indexing-state "
+                                    "was used. A later run without the option picks up what is "
+                                    "missing"
+                                )
+                                logger.warning(message)
+                            else:
+                                message = f"All {photo_video_phrase} have been downloaded"
+                                logger.info(message)
                             status_exchange.get_progress().photos_last_message = message
                         status_exchange.get_progress().reset()
 
@@ -1511,10 +2119,16 @@ def core_single_run(
                                 logger.warning("Skipping auto-delete: %s", error)
                                 logger.debug("Auto-delete finalization failed", exc_info=True)
         except PyiCloudFailedLoginException as error:
-            logger.info(error)
+            sign_in_error = apple_sign_in_error(error)
+            logger.error(sign_in_error)
+            service_error = apple_service_error(error)
+            if service_error is not None and service_error[1] == WRONG_PASSWORD_CODE:
+                log_sign_in_hints(logger, user_config, error)
+            if captured_responses:
+                logger.debug("Sign-in requests and responses (for a bug report):")
             dump_responses(logger.debug, captured_responses)
             if PasswordProvider.WEBUI in global_config.password_providers:
-                update_auth_error_in_webui(status_exchange, str(error))
+                update_auth_error_in_webui(status_exchange, sign_in_error)
                 continue
             else:
                 return 1
@@ -1571,4 +2185,4 @@ def core_single_run(
         # In single run mode, we don't handle watch intervals - that's done at higher level
         break
 
-    return 0
+    return 1 if listing_incomplete else 0
