@@ -149,4 +149,7 @@ jobs:
           # a release created in the GitHub UI (which also creates the tag) is updated with the
           # files and notes instead of failing with already_exists
           allowUpdates: true
+          # GitHub adds "What's Changed" (every pull request with its author) and "New
+          # Contributors" below the notes from the changelog
+          generateReleaseNotes: true
 
