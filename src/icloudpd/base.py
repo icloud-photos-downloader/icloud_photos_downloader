@@ -362,6 +362,8 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
     for user_config in user_configs:
         for warning in keep_icloud_recent_days_warnings(user_config):
             logger.warning(warning)
+        for warning in delete_after_download_warnings(user_config):
+            logger.warning(warning)
 
     # Check if we're in watch mode
     activity_log.enabled = global_config.webui_api and needs_web_server
@@ -709,6 +711,38 @@ def keep_icloud_recent_days_warnings(user_config: UserConfig) -> List[str]:
             "deleted from iCloud, since their video is not downloaded"
         )
     return warnings
+
+
+def delete_after_download_warnings(user_config: UserConfig) -> List[str]:
+    """Options that leave assets in iCloud that --delete-after-download would otherwise delete"""
+    if not user_config.delete_after_download:
+        return []
+    warnings = []
+    if user_config.skip_live_photos:
+        warnings.append(
+            "--delete-after-download is used with --skip-live-photos: Live Photos are not "
+            "deleted from iCloud, since their video is not downloaded"
+        )
+    return warnings
+
+
+def _keep_live_photo_without_video(
+    logger: logging.Logger, user_config: UserConfig, item: PhotoAsset
+) -> bool:
+    """True when --skip-live-photos left a Live Photo's video out, so deleting would lose it."""
+    if user_config.skip_live_photos and any(
+        isinstance(size, LivePhotoVersionSize) for size in item.versions
+    ):
+        logger.debug(
+            "Not deleting %s from iCloud: it is a Live Photo and --skip-live-photos did not download its video",
+            build_filename_with_policies(
+                user_config.file_match_policy,
+                build_filename_cleaner(user_config.keep_unicode_in_filenames),
+                item,
+            ),
+        )
+        return True
+    return False
 
 
 def notificator_builder(
@@ -1940,7 +1974,10 @@ def core_single_run(
                                         prune_complete = False
                                 if passer_result and user_config.delete_after_download:
                                     if download_result.downloaded:
-                                        should_delete = True
+                                        if not _keep_live_photo_without_video(
+                                            logger, user_config, item
+                                        ):
+                                            should_delete = True
                                     elif (
                                         not download_result.present
                                         and not global_config.only_print_filenames
@@ -1998,22 +2035,8 @@ def core_single_run(
                                             debug_filename,
                                             age_days,
                                         )
-                                    elif user_config.skip_live_photos and any(
-                                        isinstance(size, LivePhotoVersionSize)
-                                        for size in item.versions
-                                    ):
-                                        # its video was not downloaded, so deleting the asset
-                                        # would lose the video
-                                        logger.debug(
-                                            "Not deleting %s from iCloud: it is a Live Photo and --skip-live-photos did not download its video",
-                                            build_filename_with_policies(
-                                                user_config.file_match_policy,
-                                                build_filename_cleaner(
-                                                    user_config.keep_unicode_in_filenames
-                                                ),
-                                                item,
-                                            ),
-                                        )
+                                    elif _keep_live_photo_without_video(logger, user_config, item):
+                                        pass
                                     elif download_result.present:
                                         should_delete = True
                                     elif not global_config.only_print_filenames:
