@@ -301,7 +301,6 @@ class DownloadPhotoTestCase(TestCase):
             ("2018/07/30", "IMG_7407-medium.MOV", "photo"),
             ("2018/07/30", "IMG_7403.MOV", "video"),
             ("2018/07/30", "IMG_7402.MOV", "video"),
-            ("2018/07/30", "IMG_7399-medium.MOV", "photo"),
         ]
         files_to_create_ext: Sequence[Tuple[str, str, str, int]] = [
             ("2018/07/30", "IMG_7408.JPG", "photo", 1151066),
@@ -313,6 +312,7 @@ class DownloadPhotoTestCase(TestCase):
             ("2018/07/30", "IMG_7400.JPG", "photo", 2308885),
             ("2018/07/30", "IMG_7400-medium.MOV", "photo", 1238639),
             ("2018/07/30", "IMG_7399.JPG", "photo", 2251047),
+            ("2018/07/30", "IMG_7399-medium.MOV", "photo", 1473494),
         ]
         files_to_create = [
             (dir_name, file_name, size) for dir_name, file_name, _, size in files_to_create_ext
