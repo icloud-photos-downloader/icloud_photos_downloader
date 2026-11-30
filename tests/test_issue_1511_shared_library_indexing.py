@@ -4,7 +4,7 @@ https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1511
 """
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 from unittest import TestCase, mock
 
 from pyicloud_ipd.base import PyiCloudService
@@ -150,6 +150,13 @@ class Issue1511SharedLibraryIndexingTest(TestCase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(checks, [])
+        self.assertFalse(
+            any(
+                "CheckIndexingState" in str(call)
+                for call in cast(mock.MagicMock, icloud.session.post).call_args_list
+            ),
+            "--list-libraries must not send any CheckIndexingState request",
+        )
         lines = result.output.splitlines()
         self.assertIn("PrimarySync", lines)
         self.assertIn("SharedSync-1234", lines)
