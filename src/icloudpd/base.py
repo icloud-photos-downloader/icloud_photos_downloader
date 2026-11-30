@@ -834,7 +834,7 @@ def skip_created_after_message(
 
 class DownloadResult(NamedTuple):
     downloaded: bool
-    """a file was downloaded in this run (what --delete-after-download acts on)"""
+    """at least one file was downloaded in this run and every requested file is on disk (what --delete-after-download acts on)"""
     present: bool
     """every requested file is on disk now, downloaded earlier or in this run"""
     created_paths: tuple[str, ...] = ()
@@ -948,7 +948,7 @@ def download_builder(
     else:
         base_target_dir = directory
     download_dir = os.path.normpath(os.path.join(base_target_dir, date_path))
-    success = False
+    downloaded_any = False
     created_paths: list[str] = []
     expected_paths: list[str] = []
     # nothing is written in --only-print-filenames mode
@@ -1069,7 +1069,7 @@ def download_builder(
                     filename_builder,
                     temp_suffix,
                 )
-                success = download_result
+                downloaded_any = downloaded_any or download_result
                 present = present and download_result
 
                 if download_result:
@@ -1215,7 +1215,7 @@ def download_builder(
                         filename_builder,
                         temp_suffix,
                     )
-                    success = download_result and success
+                    downloaded_any = downloaded_any or download_result
                     present = present and download_result
                     if download_result:
                         logger.info("Downloaded %s", truncated_path)
@@ -1227,7 +1227,7 @@ def download_builder(
             # a live photo without the requested video size: the video is not kept locally
             present = False
     return DownloadResult(
-        downloaded=success,
+        downloaded=downloaded_any and present,
         present=present,
         created_paths=tuple(created_paths),
         expected_paths=tuple(dict.fromkeys(expected_paths)),
@@ -1924,7 +1924,11 @@ def core_single_run(
                                         logger.warning("Skipping orphan pruning: %s", error)
                                         logger.debug("Orphan tracking failed", exc_info=True)
                                         prune_complete = False
-                                if download_result.downloaded and user_config.delete_after_download:
+                                if (
+                                    download_result.downloaded
+                                    and download_result.present
+                                    and user_config.delete_after_download
+                                ):
                                     should_delete = True
 
                                 if (
