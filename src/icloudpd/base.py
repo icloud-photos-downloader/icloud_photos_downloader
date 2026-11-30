@@ -1129,9 +1129,6 @@ def download_builder(
                 if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
                     created_paths.append(sidecar_path)
 
-    if found_existing and not found_missing:
-        counter.increment()
-
     # Also download the live photo if present
     if not skip_live_photos and not xmp_sidecar_only:
         lp_size = live_photo_size
@@ -1146,7 +1143,10 @@ def download_builder(
                 lp_filename_generator,
                 photo.item_type,
             )
-            if live_photo_size != LivePhotoVersionSize.ORIGINAL:
+            if live_photo_size != LivePhotoVersionSize.ORIGINAL and not (
+                live_photo_size == LivePhotoVersionSize.ADJUSTED
+                and version == photo_versions_with_policy.get(LivePhotoVersionSize.ORIGINAL)
+            ):
                 # Add size to filename if not original
                 lp_filename = add_suffix_to_filename(
                     size_to_suffix(live_photo_size),
@@ -1172,9 +1172,6 @@ def download_builder(
             lp_file_exists = os.path.isfile(lp_download_path)
 
             if only_print_filenames:
-                if not lp_file_exists:
-                    print(lp_download_path)
-                # Handle deduplication case for only_print_filenames
                 if (
                     lp_file_exists
                     and file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
@@ -1186,8 +1183,13 @@ def download_builder(
                             lp_download_path.rsplit(".", 1)
                         )
                         logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
-                        # Print the deduplicated filename but don't download
-                        print(lp_download_path)
+                        lp_file_exists = os.path.isfile(lp_download_path)
+                if lp_file_exists:
+                    found_existing = True
+                else:
+                    found_missing = True
+                    counter.reset()
+                    print(lp_download_path)
             else:
                 if lp_file_exists:
                     if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
@@ -1200,8 +1202,11 @@ def download_builder(
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                             lp_file_exists = os.path.isfile(lp_download_path)
                     if lp_file_exists:
+                        found_existing = True
                         logger.debug("%s already exists", truncate_middle(lp_download_path, 96))
                 if not lp_file_exists and not inspect_only:
+                    found_missing = True
+                    counter.reset()
                     truncated_path = truncate_middle(lp_download_path, 96)
                     logger.debug("Downloading %s...", truncated_path)
                     download_result = download.download_media(
@@ -1226,6 +1231,10 @@ def download_builder(
         elif any(isinstance(size, LivePhotoVersionSize) for size in photo_versions_with_policy):
             # a live photo without the requested video size: the video is not kept locally
             present = False
+
+    if found_existing and not found_missing:
+        counter.increment()
+
     return DownloadResult(
         downloaded=success,
         present=present,
