@@ -1290,6 +1290,16 @@ class PhotoAsset:
 
                     _versions[key] = AssetVersion(size, url, asset_type, checksum)
 
+            if self.item_type != AssetItemType.MOVIE:
+                medium_prefix = self.PHOTO_VERSION_LOOKUP[LivePhotoVersionSize.MEDIUM]
+                edited_video = (
+                    LivePhotoVersionSize.MEDIUM
+                    if f"{medium_prefix}Res" in self._asset_record["fields"]
+                    else LivePhotoVersionSize.ORIGINAL
+                )
+                if edited_video in _versions:
+                    _versions[LivePhotoVersionSize.ADJUSTED] = _versions[edited_video]
+
             self._versions = _versions
 
         return self._versions

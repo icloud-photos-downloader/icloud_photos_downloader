@@ -79,7 +79,7 @@ Live Photo assets have two components: a still image and a short video. `icloudp
 - The `suffix` policy only adds `_HEVC` when the still image is a HEIC file; for other still images both policies give the same name.
 - With a name like `IMG_1234.MOV`, the video of a Live Photo can clash with a separate video of the same name; use `--file-match-policy name-id7` to avoid that.
 
-The video size is chosen with [`--live-photo-size`](live-photo-size-parameter). Sizes other than `original` add a suffix: `IMG_1234_HEVC-medium.MOV` or `IMG_1234_HEVC-thumb.MOV`.
+The video size is chosen with [`--live-photo-size`](live-photo-size-parameter). Sizes other than `original` add a suffix: `IMG_1234_HEVC-medium.MOV` or `IMG_1234_HEVC-thumb.MOV`. `adjusted` adds `-adjusted` only to the video of an edited Live Photo: `IMG_1234_HEVC-adjusted.MOV`.
 
 ## XMP Sidecars
 

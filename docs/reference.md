@@ -511,7 +511,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--live-photo-size X`
     
 :   Customizes the size of the video part of Live Photos to download: `original` (default),
-    `medium` or `thumb`.
+    `adjusted`, `medium` or `thumb`.
+
+    `adjusted` downloads the edited video of an edited Live Photo (the medium one) and the `original`
+    video of an unedited one. See [Live Photo Videos](size).
+
+    ```{versionchanged} 1.36.0
+    `adjusted` added
+    ```
 
     ```{versionchanged} 1.33.0
     `thumb` works; before, it stopped `icloudpd` at startup
