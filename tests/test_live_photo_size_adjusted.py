@@ -7,8 +7,7 @@ import tempfile
 from typing import Any, Dict, List, Tuple
 from unittest import TestCase, mock
 
-from icloudpd.autodelete import autodelete_photos
-from icloudpd.base import download_builder, lp_filename_concatinator
+from icloudpd.base import DownloadResult, download_builder, lp_filename_concatinator
 from icloudpd.filename_policies import build_filename_with_policies
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.file_match import FileMatchPolicy
@@ -197,6 +196,7 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
         directory: str,
         size: LivePhotoVersionSize,
         policy: FileMatchPolicy = FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+        results: List[DownloadResult] | None = None,
     ) -> List[Tuple[str, AssetVersion]]:
         """a sync run: downloads write a file as big as the version they were given"""
         calls: List[Tuple[str, AssetVersion]] = []
@@ -209,7 +209,7 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
             return True
 
         with mock.patch("icloudpd.download.download_media", side_effect=fake_download):
-            download_builder(
+            result = download_builder(
                 logging.getLogger("test"),
                 "none",
                 directory,
@@ -229,6 +229,8 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
                 mock.MagicMock(),
                 photo,
             )
+        if results is not None:
+            results.append(result)
         return calls
 
     def _videos(self, directory: str) -> Dict[str, int]:
@@ -296,28 +298,18 @@ class LivePhotoSizeAdjustedTestCase(TestCase):
         calls = self._downloaded_versions(make_live_photo(edited=False, with_video=False))
         self.assertEqual(["IMG_1234.HEIC"], [name for name, _ in calls])
 
-    def test_autodelete_removes_the_adjusted_video(self) -> None:
-        library = mock.MagicMock()
-        library.recently_deleted = [make_live_photo(edited=True)]
-        deleted: List[str] = []
-        with (
-            mock.patch("os.path.exists", return_value=True),
-            mock.patch(
-                "icloudpd.autodelete.delete_file",
-                side_effect=lambda _, path: deleted.append(path),
-            ),
-        ):
-            autodelete_photos(
-                logging.getLogger("test"),
-                False,
-                library,
-                "none",
-                "/base",
-                [AssetVersionSize.ORIGINAL],
-                lp_filename_concatinator,
-                RawTreatmentPolicy.AS_IS,
-                lambda a: a.filename,
-                live_photo_directory="/live",
-            )
-        self.assertIn(os.path.normpath("/live/IMG_1234_HEVC-adjusted.MOV"), deleted)
-        self.assertIn(os.path.normpath("/live/IMG_1234_HEVC.MOV"), deleted)
+    def test_auto_delete_is_given_the_adjusted_video(self) -> None:
+        for edited, video in [(True, "IMG_1234_HEVC-adjusted.MOV"), (False, "IMG_1234_HEVC.MOV")]:
+            with tempfile.TemporaryDirectory() as directory:
+                results: List[DownloadResult] = []
+                self._sync(
+                    make_live_photo(edited=edited),
+                    directory,
+                    LivePhotoVersionSize.ADJUSTED,
+                    results=results,
+                )
+                self.assertIn(
+                    os.path.join(directory, video),
+                    [path for path in results[0].expected_paths if os.path.isfile(path)],
+                    f"edited={edited}",
+                )

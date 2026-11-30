@@ -11,7 +11,9 @@ from unittest import mock
 
 import pytest
 
+from icloudpd.autodelete_manifest import AutoDeleteManifest
 from icloudpd.base import (
+    Downloader,
     DownloadResult,
     core_single_run,
     download_builder,
@@ -471,9 +473,10 @@ def test_cli_rejects_overlapping_destinations(directory: str) -> None:
 def run_shared_download(
     tmp_path: Path,
     current: mock.MagicMock,
-    downloader: Callable[[PyiCloudService, Counter, PhotoAsset], DownloadResult],
+    downloader: Downloader,
     extra: list[str] | None = None,
     exchange: StatusExchange | None = None,
+    in_private: bool = False,
 ) -> int:
     global_config, configs = parse(
         [
@@ -489,8 +492,9 @@ def run_shared_download(
         ]
     )
     icloud = mock.MagicMock()
-    icloud.photos.private_libraries = {}
-    icloud.photos.shared_libraries = {"SharedSync-test": current}
+    # an owner's own shared library is served by the private endpoint (#1506)
+    icloud.photos.private_libraries = {"SharedSync-test": current} if in_private else {}
+    icloud.photos.shared_libraries = {} if in_private else {"SharedSync-test": current}
     with mock.patch("icloudpd.base.authenticator", return_value=icloud):
         return core_single_run(
             LOGGER,
@@ -507,8 +511,14 @@ def run_shared_download(
 
 def downloader_for(
     tmp_path: Path,
-) -> Callable[[PyiCloudService, Counter, PhotoAsset], DownloadResult]:
-    def download(_icloud: PyiCloudService, _counter: Counter, item: PhotoAsset) -> DownloadResult:
+) -> Downloader:
+    def download(
+        _icloud: PyiCloudService,
+        _counter: Counter,
+        item: PhotoAsset,
+        *,
+        auto_delete_manifest: AutoDeleteManifest | None = None,
+    ) -> DownloadResult:
         target = tmp_path / f"{item.id}.JPG"
         if target.exists():
             return DownloadResult(False, True)
@@ -523,6 +533,19 @@ def test_shared_to_personal_move_is_pruned_on_next_run(tmp_path: Path) -> None:
     assert run_shared_download(tmp_path, library(photo("removed"), photo("kept")), download) == 0
     assert (tmp_path / "removed.JPG").exists()
     assert run_shared_download(tmp_path, library(photo("kept")), download) == 0
+    assert not (tmp_path / "removed.JPG").exists()
+    assert (tmp_path / "kept.JPG").exists()
+
+
+def test_owner_shared_library_served_via_private_endpoint_is_pruned(tmp_path: Path) -> None:
+    """An owner's own shared library is served by the private endpoint but classified as
+    shared, so --prune-orphans runs for it instead of being skipped (#1506)."""
+    download = downloader_for(tmp_path)
+    current = library(photo("removed"), photo("kept"))
+    current.endpoint_type = "private"
+    assert run_shared_download(tmp_path, current, download, in_private=True) == 0
+    assert (tmp_path / "removed.JPG").exists()
+    assert run_shared_download(tmp_path, library(photo("kept")), download, in_private=True) == 0
     assert not (tmp_path / "removed.JPG").exists()
     assert (tmp_path / "kept.JPG").exists()
 
