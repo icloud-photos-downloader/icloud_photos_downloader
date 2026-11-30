@@ -7,6 +7,7 @@
 - chore: the release notes also list every pull request with its author and the new contributors
 - feat: `--live-photo-size adjusted` downloads the edited video of an edited Live Photo, which apps that pair by ContentIdentifier (Immich, for one) can match to the edited still [#1100](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1100)
 - fix: `--until-found` now resets its counter when a Live Photo's video part is missing instead of counting the asset as already downloaded and stopping early; `--only-print-filenames` also skips printing deduplicated Live Photo videos that already exist on disk
+- fix: `--delete-after-download` no longer deletes an asset from iCloud when a requested size failed to download, a `--force-size` size is missing, or a Live Photo lacks the requested `--live-photo-size` video (logging a warning when kept); when a Live Photo's still was already on disk and its video finishes downloading in the current run, all requested files are now present so the asset is deleted from iCloud
 - fix: only the library that is used has its indexing state checked (so `--library SharedSync-…` runs even while `PrimarySync` is still indexing, and `--list-libraries` skips indexing checks), and the indexing error message names that library [#1511](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1511)
 
 ## 1.35.0 (2026-11-27)
