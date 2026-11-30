@@ -52,6 +52,16 @@ class CheckPrDescriptionTestCase(TestCase):
         body = answer(TEMPLATE, "AI tool used?", "no")
         self.assertEqual(ALL[:2], check.missing_answers(body))
 
+    def test_comment_without_its_end_is_not_an_answer(self) -> None:
+        body = TEMPLATE.replace("please make sure you understand the change. -->", "")
+        self.assertIn("**AI tool used?** <!-- no, or which tool", body)
+        self.assertEqual(ALL, check.missing_answers(body))
+
+    def test_answer_before_a_comment_without_its_end(self) -> None:
+        body = answer(TEMPLATE, "AI tool used?", "no")
+        body = body.replace("please make sure you understand the change. -->", "")
+        self.assertEqual(ALL[:2], check.missing_answers(body))
+
     def test_answer_on_the_next_line(self) -> None:
         body = "\n".join(
             [

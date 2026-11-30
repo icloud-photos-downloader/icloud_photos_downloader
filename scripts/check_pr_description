@@ -17,6 +17,8 @@ QUESTIONS = {
 
 def missing_answers(body: str) -> list[str]:
     text = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    # a comment whose --> was deleted by accident is not an answer either
+    text = re.sub(r"<!--.*", "", text)
     missing = []
     lines = text.splitlines()
     for question in QUESTIONS:
