@@ -34,11 +34,17 @@ class FakeResponse:
 
 
 class FakeAlbum(PhotoAlbum):
-    def __init__(self, assets: List[Dict[str, Any]], page_size: int) -> None:
+    def __init__(
+        self, assets: List[Dict[str, Any]], page_size: int, masters_once: bool = False
+    ) -> None:
         self.assets = assets
         self.page_size = page_size
         self.offset = 0
         self.requests = 0
+        # return each master only on the first page that references it, so an asset on a
+        # later page that shares it depends on the master from the previous page
+        self.masters_once = masters_once
+        self.returned_masters: set[str] = set()
 
     def photos_request(self) -> Any:
         self.requests += 1
@@ -47,15 +53,18 @@ class FakeAlbum(PhotoAlbum):
         seen = set()
         for a in page:
             m = a["fields"]["masterRef"]["value"]["recordName"]
-            if m not in seen:
+            if m not in seen and not (self.masters_once and m in self.returned_masters):
                 seen.add(m)
+                self.returned_masters.add(m)
                 masters.append({"recordType": "CPLMaster", "recordName": m, "fields": {}})
         return FakeResponse({"records": masters + page})
 
 
 class SharedMasterAssetsTestCase(TestCase):
-    def yielded(self, n: int, shared: Dict[int, int], page_size: int) -> List[str]:
-        album = FakeAlbum(make_library(n, shared), page_size)
+    def yielded(
+        self, n: int, shared: Dict[int, int], page_size: int, masters_once: bool = False
+    ) -> List[str]:
+        album = FakeAlbum(make_library(n, shared), page_size, masters_once)
         return [p._asset_record["recordName"] for p in album.photos]
 
     def test_no_shared_masters(self) -> None:
@@ -67,8 +76,8 @@ class SharedMasterAssetsTestCase(TestCase):
         self.assertEqual(got, [f"A{i}" for i in range(25)])
 
     def test_shared_master_across_page_boundary(self) -> None:
-        # A10 starts page 2 but its master (M9) was returned only on page 1
-        got = self.yielded(25, {10: 9}, 10)
+        # A10 starts page 2 but its master (M9) was returned only on page 1 (#1493)
+        got = self.yielded(25, {10: 9}, 10, masters_once=True)
         self.assertEqual(got, [f"A{i}" for i in range(25)])
 
     def test_missing_master_is_skipped(self) -> None:
