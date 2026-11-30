@@ -101,6 +101,10 @@ icloudpd --directory /data/photos --username my@email.address --keep-icloud-rece
 
 [`--delete-after-download`](delete-after-download-parameter) is deprecated since 1.26.0; use `--keep-icloud-recent-days 0` instead. It only deletes assets from iCloud that were downloaded in that same run. Assets that were already in local storage are not deleted.
 
+```{note}
+With [`--skip-live-photos`](skip-live-photos-parameter), the video part of a Live Photo is not downloaded, so Live Photos are not deleted from iCloud; a warning at startup says so.
+```
+
 ## Shared library mirror
 
 [`--prune-orphans`](prune-orphans-parameter) is a separate option for a shared library: it moves local downloads out of the mirror when their photos disappear from that shared library, also when they don't pass through "Recently Deleted". It never deletes anything in iCloud. See its [reference entry](prune-orphans-parameter) for the requirements.

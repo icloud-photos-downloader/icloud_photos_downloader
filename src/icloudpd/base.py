@@ -362,6 +362,8 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
     for user_config in user_configs:
         for warning in keep_icloud_recent_days_warnings(user_config):
             logger.warning(warning)
+        for warning in delete_after_download_warnings(user_config):
+            logger.warning(warning)
 
     # Check if we're in watch mode
     activity_log.enabled = global_config.webui_api and needs_web_server
@@ -706,6 +708,19 @@ def keep_icloud_recent_days_warnings(user_config: UserConfig) -> List[str]:
     if user_config.skip_live_photos:
         warnings.append(
             "--keep-icloud-recent-days is used with --skip-live-photos: Live Photos are not "
+            "deleted from iCloud, since their video is not downloaded"
+        )
+    return warnings
+
+
+def delete_after_download_warnings(user_config: UserConfig) -> List[str]:
+    """Options that leave assets in iCloud that --delete-after-download would otherwise delete"""
+    if not user_config.delete_after_download:
+        return []
+    warnings = []
+    if user_config.skip_live_photos:
+        warnings.append(
+            "--delete-after-download is used with --skip-live-photos: Live Photos are not "
             "deleted from iCloud, since their video is not downloaded"
         )
     return warnings
@@ -1934,7 +1949,24 @@ def core_single_run(
                                         logger.debug("Orphan tracking failed", exc_info=True)
                                         prune_complete = False
                                 if download_result.downloaded and user_config.delete_after_download:
-                                    should_delete = True
+                                    if user_config.skip_live_photos and any(
+                                        isinstance(size, LivePhotoVersionSize)
+                                        for size in item.versions
+                                    ):
+                                        # its video was not downloaded, so deleting the asset
+                                        # would lose the video
+                                        logger.debug(
+                                            "Not deleting %s from iCloud: it is a Live Photo and --skip-live-photos did not download its video",
+                                            build_filename_with_policies(
+                                                user_config.file_match_policy,
+                                                build_filename_cleaner(
+                                                    user_config.keep_unicode_in_filenames
+                                                ),
+                                                item,
+                                            ),
+                                        )
+                                    else:
+                                        should_delete = True
 
                                 if (
                                     passer_result
