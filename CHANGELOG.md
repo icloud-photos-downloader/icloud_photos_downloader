@@ -7,7 +7,9 @@
 - chore: the release notes also list every pull request with its author and the new contributors
 - feat: `--live-photo-size adjusted` downloads the edited video of an edited Live Photo, which apps that pair by ContentIdentifier (Immich, for one) can match to the edited still [#1100](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1100)
 - fix: `--until-found` now resets its counter when a Live Photo's video part is missing instead of counting the asset as already downloaded and stopping early; `--only-print-filenames` also skips printing deduplicated Live Photo videos that already exist on disk
-- fix: `--delete-after-download` with `--skip-live-photos` no longer deletes Live Photos from iCloud (since their video part is not downloaded), logs a debug line for kept Live Photos, and warns at startup
+- fix: `--delete-after-download` no longer deletes an asset from iCloud when a requested size failed to download, a `--force-size` size is missing, or a Live Photo lacks the requested `--live-photo-size` video (logging a warning when kept); when a Live Photo's still was already on disk and its video finishes downloading in the current run, all requested files are now present so the asset is deleted from iCloud
+- chore: a pull request template with three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used), a check that they're answered, and `AGENTS.md` (with `CLAUDE.md` pointing to it) for AI coding tools [#1493](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1493)
+- behavior change: with `--skip-live-photos`, `--delete-after-download` keeps Live Photos in iCloud, since their video isn't downloaded (with a startup warning and a debug line per kept Live Photo); to have them deleted, drop `--skip-live-photos`
 
 ## 1.35.0 (2026-11-27)
 

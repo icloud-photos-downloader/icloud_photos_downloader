@@ -1,0 +1,41 @@
+name: PR Description
+
+# Checks that the description answers the questions of .github/pull_request_template.md.
+#
+# pull_request_target runs this workflow and the check script from the base branch, so a pull
+# request can't change its own check, and it runs without the CI approval that first-time
+# contributors need. It is safe here because nothing from the pull request is checked out or
+# run: the token is read-only, there are no secrets, and the description only reaches the
+# script through an environment variable. The check doesn't comment; it fails and lists the
+# missing answers in the log and the job summary.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  answers:
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        # the base branch only: never check out code from the pull request here
+        ref: ${{ github.event.pull_request.base.sha }}
+        sparse-checkout: scripts/check_pr_description
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Check the answers
+      env:
+        # passed through the environment, never put into the script itself
+        PR_BODY: ${{ github.event.pull_request.body }}
+      run: |
+        set -o pipefail
+        python3 scripts/check_pr_description | tee -a "$GITHUB_STEP_SUMMARY"

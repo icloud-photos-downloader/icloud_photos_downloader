@@ -68,11 +68,13 @@ There are some requirements for pull requests:
   * You can also open the HTML report at: `./htmlcov/index.html`
 * Code is formatted with [ruff](https://github.com/astral-sh/ruff). Run `./scripts/format`
 * No lint errors. Run `./scripts/lint`
+* No type errors. Run `./scripts/type_check` (mypy in strict mode)
 * If you've added or changed any command-line options,
-  please update the [Usage](README.md#usage) section in the README.md.
+  please document them in [docs/reference.md](docs/reference.md).
 * Make sure your change is documented in the
 [Unreleased](CHANGELOG.md#unreleased) section in the CHANGELOG.md.
-* We aim to push out a Release once a week (Fridays), if there is at least one new change in CHANGELOG.
+* Fill in the description from the [pull request template](.github/pull_request_template.md) and answer its three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used); a check fails while they're unanswered. Pull requests created with `gh pr create --body` or through the API don't get the template automatically.
+* AI tools are welcome. Please say which one you used, and make sure you understand and have run the change. [AGENTS.md](AGENTS.md) has the rules in short for AI coding tools.
 
 If you need to make any changes to the `pyicloud` library,
 `icloudpd` uses a fork of this library that has been added as a subfolder `pyicloud_ipd`.

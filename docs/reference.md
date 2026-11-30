@@ -604,6 +604,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
     
 :   If specified, the video part of Live Photos is not downloaded. The still image is still downloaded.
 
+    When combined with [`--delete-after-download`](delete-after-download-parameter) or [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter), Live Photos are not deleted from iCloud, since their video is not downloaded; a warning at startup says so.
+
 (auto-delete-parameter)=
 `--auto-delete`
 
@@ -687,7 +689,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
     [`--ignore-indexing-state`](ignore-indexing-state-parameter) (exit code 2).
 
     ```{note}
-    If remote assets were not downloaded, e.g., because they were already in local storage, they will NOT be deleted in iCloud.
+    If remote assets were not downloaded, e.g., because they were already in local storage, they will NOT be deleted in iCloud. With [`--skip-live-photos`](skip-live-photos-parameter), Live Photos are also not deleted from iCloud, since their video is not downloaded; a warning at startup says so.
     ```
 
     ```{versionadded} 1.8.0

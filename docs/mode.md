@@ -102,7 +102,7 @@ icloudpd --directory /data/photos --username my@email.address --keep-icloud-rece
 [`--delete-after-download`](delete-after-download-parameter) is deprecated since 1.26.0; use `--keep-icloud-recent-days 0` instead. It only deletes assets from iCloud that were downloaded in that same run. Assets that were already in local storage are not deleted.
 
 ```{note}
-With [`--skip-live-photos`](skip-live-photos-parameter), the video part of a Live Photo is not downloaded, so Live Photos are not deleted from iCloud; a warning at startup says so.
+With [`--skip-live-photos`](skip-live-photos-parameter), the video part of a Live Photo is not downloaded, so Live Photos are not deleted from iCloud; a warning at startup says so. Before 1.36.0, they were deleted, video included.
 ```
 
 ## Shared library mirror
