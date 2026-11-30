@@ -1,0 +1,83 @@
+"""scripts/check_pr_description: the questions of the pull request template must be answered"""
+
+import os
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from typing import Any
+from unittest import TestCase
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def load_check() -> Any:
+    path = os.path.join(ROOT, "scripts", "check_pr_description")
+    loader = SourceFileLoader("check_pr_description", path)
+    spec = spec_from_loader("check_pr_description", loader)
+    assert spec is not None
+    module = module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+check = load_check()
+
+with open(os.path.join(ROOT, ".github", "pull_request_template.md"), encoding="utf-8") as file:
+    TEMPLATE = file.read()
+
+ALL = [
+    "Tested against a real iCloud account?",
+    "Touches downloading, deleting or --prune-orphans?",
+    "AI tool used?",
+]
+
+
+def answer(body: str, question: str, text: str) -> str:
+    """The template with text after the question's closing ?**"""
+    start = body.index(question)
+    end = body.index("?**", start) + 3
+    return body[:end] + " " + text + body[end:]
+
+
+class CheckPrDescriptionTestCase(TestCase):
+    def test_unanswered_template(self) -> None:
+        self.assertEqual(ALL, check.missing_answers(TEMPLATE))
+
+    def test_answered_template(self) -> None:
+        body = answer(TEMPLATE, "Tested against a real iCloud account?", "yes, on 96 Live Photos")
+        body = answer(body, "Touches downloading, deleting", "no")
+        body = answer(body, "AI tool used?", "Claude Code, reviewed and tested by me")
+        self.assertEqual([], check.missing_answers(body))
+
+    def test_only_the_comments_count_as_unanswered(self) -> None:
+        body = answer(TEMPLATE, "AI tool used?", "no")
+        self.assertEqual(ALL[:2], check.missing_answers(body))
+
+    def test_answer_on_the_next_line(self) -> None:
+        body = "\n".join(
+            [
+                "**Tested against a real iCloud account?**",
+                "No, only the tests.",
+                "**Touches downloading, deleting or `--prune-orphans`?**",
+                "",
+                "yes",
+                "**AI tool used?**",
+                "no",
+            ]
+        )
+        self.assertEqual([], check.missing_answers(body))
+
+    def test_next_line_that_is_not_an_answer(self) -> None:
+        body = "\n".join(
+            [
+                "**Tested against a real iCloud account?**",
+                "- [ ] Tests added",
+                "**Touches downloading, deleting?** no",
+                "**AI tool used?**",
+                "## Checklist",
+            ]
+        )
+        self.assertEqual([ALL[0], ALL[2]], check.missing_answers(body))
+
+    def test_description_without_the_template(self) -> None:
+        self.assertEqual(ALL, check.missing_answers("Fixes #1511\n\nSome description."))
+        self.assertEqual(ALL, check.missing_answers(""))

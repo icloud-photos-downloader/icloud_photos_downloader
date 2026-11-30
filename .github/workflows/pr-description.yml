@@ -1,0 +1,33 @@
+name: PR Description
+
+# Checks that the description answers the questions of .github/pull_request_template.md.
+# Runs on pull_request, so on pull requests from forks it gets a read-only token and no secrets;
+# it doesn't comment, it fails with the missing answers in the log and the summary.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  answers:
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: scripts/check_pr_description
+        sparse-checkout-cone-mode: false
+    - name: Check the answers
+      env:
+        # passed through the environment, never put into the script itself
+        PR_BODY: ${{ github.event.pull_request.body }}
+      run: |
+        set -o pipefail
+        python3 scripts/check_pr_description | tee -a "$GITHUB_STEP_SUMMARY"

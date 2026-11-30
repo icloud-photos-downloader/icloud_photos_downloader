@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Checks that a pull request description answers the questions from
+.github/pull_request_template.md. Reads the description from the PR_BODY environment variable
+and exits with 1, listing the missing answers, when one isn't answered."""
+
+import os
+import re
+import sys
+
+# the start of each question as in the template, and how it is named in the message
+QUESTIONS = {
+    "Tested against a real iCloud account?": "Tested against a real iCloud account?",
+    "Touches downloading, deleting": "Touches downloading, deleting or --prune-orphans?",
+    "AI tool used?": "AI tool used?",
+}
+
+
+def missing_answers(body: str) -> list[str]:
+    text = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    missing = []
+    lines = text.splitlines()
+    for question in QUESTIONS:
+        answer = ""
+        for index, line in enumerate(lines):
+            if question in line:
+                # the answer follows the question's closing ?** on the same line, or is on the
+                # next non-empty line when that isn't a heading, a checkbox or another question
+                answer = line.split("?**", 1)[1].strip() if "?**" in line else ""
+                if not answer:
+                    following = [rest.strip() for rest in lines[index + 1 :] if rest.strip()]
+                    if following and not following[0].startswith(("#", "- [", "**")):
+                        answer = following[0]
+                break
+        if not answer:
+            missing.append(QUESTIONS[question])
+    return missing
+
+
+def main() -> int:
+    missing = missing_answers(os.environ.get("PR_BODY", ""))
+    if not missing:
+        print("The pull request description answers all questions of the template.")
+        return 0
+    print("Please answer these questions from the pull request template in the description:")
+    for question in missing:
+        print(f"- {question}")
+    print(
+        "Editing the description runs this check again. The template is in "
+        ".github/pull_request_template.md; pull requests created with `gh pr create --body` "
+        "or through the API don't get it automatically."
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

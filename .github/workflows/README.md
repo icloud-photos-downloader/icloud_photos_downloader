@@ -11,6 +11,7 @@ How CI is set up for icloudpd: what runs when, and why it is set up this way.
 | `create-release.yml` | `v*` tag push | full build like above, then publishes to PyPI (its own job: PyPI trusted publishing doesn't work from a reusable workflow) and calls `publish.yml` (Docker Hub, npm, GitHub release) |
 | `refresh-docs.yml` | `v*` tag push, manual | builds the documentation (`build-docs.yml`) and publishes it to GitHub Pages (`publish-docs.yml`) |
 | `codeql-analysis.yml` | push and pull request to `master`, weekly | CodeQL security scan |
+| `pr-description.yml` | pull request opened, edited or updated | fails when the description doesn't answer the three questions of `.github/pull_request_template.md` (`scripts/check_pr_description`); read-only, it doesn't comment |
 
 `build-package.yml`, `patch-version.yml`, `extract-changelog.yml`, `compile-notes.yml`, `build-docs.yml`, `publish-docs.yml` and `publish.yml` are reusable workflows: they only run when another workflow calls them.
 
