@@ -1146,7 +1146,10 @@ def download_builder(
                 lp_filename_generator,
                 photo.item_type,
             )
-            if live_photo_size != LivePhotoVersionSize.ORIGINAL:
+            if live_photo_size != LivePhotoVersionSize.ORIGINAL and not (
+                live_photo_size == LivePhotoVersionSize.ADJUSTED
+                and version == photo_versions_with_policy.get(LivePhotoVersionSize.ORIGINAL)
+            ):
                 # Add size to filename if not original
                 lp_filename = add_suffix_to_filename(
                     size_to_suffix(live_photo_size),
