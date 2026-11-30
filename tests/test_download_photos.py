@@ -1612,6 +1612,7 @@ class DownloadPhotoTestCase(TestCase):
     def test_download_and_delete_after(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
 
+        files_to_create = [("2018/07/31", "IMG_7409.MOV", 3294075)]
         files_to_download = [("2018/07/31", "IMG_7409.JPG")]
 
         with mock.patch.object(piexif, "insert") as piexif_patched:
@@ -1623,7 +1624,7 @@ class DownloadPhotoTestCase(TestCase):
                     self.root_path,
                     base_dir,
                     "listing_photos.yml",
-                    [],
+                    files_to_create,
                     files_to_download,
                     [
                         "--username",
@@ -1633,7 +1634,6 @@ class DownloadPhotoTestCase(TestCase):
                         "--recent",
                         "1",
                         "--skip-videos",
-                        "--skip-live-photos",
                         "--no-progress-bar",
                         "--threads-num",
                         "1",
@@ -2025,7 +2025,7 @@ class DownloadPhotoTestCase(TestCase):
                         self.root_path,
                         base_dir,
                         "listing_photos.yml",
-                        [],
+                        [("2018/07/31", "IMG_7409.MOV", 3294075)],
                         [],
                         [
                             "--username",
@@ -2035,7 +2035,6 @@ class DownloadPhotoTestCase(TestCase):
                             "--recent",
                             "1",
                             "--skip-videos",
-                            "--skip-live-photos",
                             "--no-progress-bar",
                             "--dry-run",
                             "--threads-num",

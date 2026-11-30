@@ -161,7 +161,6 @@ class DryRunPaging1480TestCase(TestCase):
                     "--recent",
                     "5",
                     "--skip-videos",
-                    "--skip-live-photos",
                     "--no-progress-bar",
                     "--threads-num",
                     "1",
