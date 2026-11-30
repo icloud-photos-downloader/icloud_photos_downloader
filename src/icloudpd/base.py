@@ -1680,11 +1680,7 @@ def core_single_run(
                 return 0
 
             else:
-                photos_service = (
-                    icloud.photos_service(check_indexing_state=False)
-                    if isinstance(icloud, PyiCloudService)
-                    else icloud.photos
-                )
+                photos_service = icloud.photos
 
                 if user_config.list_libraries:
                     library_names = (
@@ -1712,11 +1708,7 @@ def core_single_run(
                 else:
                     library_object = photos_service
 
-                if isinstance(icloud, PyiCloudService):
-                    if library_object is photos_service:
-                        photos_service.ensure_primary_ready()
-                    else:
-                        library_object.ensure_indexing_checked()
+                library_object.ensure_indexing_checked()
 
                 if user_config.delete_list is not None:
                     return delete_from_list(

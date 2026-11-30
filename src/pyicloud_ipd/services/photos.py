@@ -603,14 +603,14 @@ class PhotosService(PhotoLibrary):
             check_indexing_state=False,
         )
         if check_indexing_state:
-            self.ensure_primary_ready()
+            self.ensure_indexing_checked()
 
-    def ensure_primary_ready(self) -> None:
+    def ensure_indexing_checked(self) -> None:
         """Verify the primary library indexing state, resolving moved zones if needed."""
         if self._primary_ready:
             return
         try:
-            self.ensure_indexing_checked()
+            super().ensure_indexing_checked()
         except PyiCloudServiceNotActivatedException as error:
             # On some accounts Apple moved the library to another zone, such as PrimarySync1,
             # and PrimarySync no longer exists (#1361). Also list the zones (debug) when
@@ -635,7 +635,7 @@ class PhotosService(PhotoLibrary):
             self._indexing_checked = False
             self.indexing_state_ignored = False
             self.indexing_check_failed_on_missing_index = False
-            self.ensure_indexing_checked()
+            super().ensure_indexing_checked()
         self._primary_ready = True
 
         # TODO: Does syncToken ever change?

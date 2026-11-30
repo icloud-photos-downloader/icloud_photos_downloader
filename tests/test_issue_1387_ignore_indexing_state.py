@@ -176,7 +176,10 @@ class IgnoreIndexingStatePassedDownTest(TestCase):
                     PyiCloudService.photos.fget(service)  # type: ignore[attr-defined]
                 self.assertEqual(
                     photos_service.call_args.kwargs,
-                    {"ignore_indexing_state": ignore_indexing_state},
+                    {
+                        "ignore_indexing_state": ignore_indexing_state,
+                        "check_indexing_state": False,
+                    },
                 )
 
 
