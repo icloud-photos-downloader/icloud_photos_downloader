@@ -116,12 +116,16 @@ def build_metadata(asset_record: dict[str, Any]) -> XMPMetadata:
 
     title = None
     if "captionEnc" in asset_record["fields"]:
-        title = base64.b64decode(asset_record["fields"]["captionEnc"]["value"]).decode("utf-8")
+        title = decode_or_none(
+            lambda: base64.b64decode(asset_record["fields"]["captionEnc"]["value"]).decode("utf-8")
+        )
 
     description = None
     if "extendedDescEnc" in asset_record["fields"]:
-        description = base64.b64decode(asset_record["fields"]["extendedDescEnc"]["value"]).decode(
-            "utf-8"
+        description = decode_or_none(
+            lambda: base64.b64decode(asset_record["fields"]["extendedDescEnc"]["value"]).decode(
+                "utf-8"
+            )
         )
 
     # adjustementSimpleDataEnc can be one of three formats:
@@ -308,11 +312,11 @@ def generate_xml(metadata: XMPMetadata) -> ElementTree.Element:
         ElementTree.SubElement(description_exif, "exif:GPSAltitude").text = str(
             metadata.GPSAltitude
         )
-    if metadata.GPSLatitude:
+    if metadata.GPSLatitude is not None:
         ElementTree.SubElement(description_exif, "exif:GPSLatitude").text = str(
             metadata.GPSLatitude
         )
-    if metadata.GPSLongitude:
+    if metadata.GPSLongitude is not None:
         ElementTree.SubElement(description_exif, "exif:GPSLongitude").text = str(
             metadata.GPSLongitude
         )
