@@ -4,6 +4,7 @@ import datetime
 import inspect
 import logging
 import os
+import shutil
 import tempfile
 from typing import Any, List, Sequence, Tuple
 from unittest import TestCase, mock
@@ -44,6 +45,7 @@ class DeleteAfterDownloadResultTestCase(TestCase):
 
     def setUp(self) -> None:
         self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory, True)
         self.logger = logging.getLogger("icloudpd-test-delete-after-download")
 
     def _run_builder(
@@ -199,6 +201,29 @@ class DeleteAfterDownloadResultTestCase(TestCase):
         self.assertTrue(result.present)
         self.assertTrue(result.downloaded)
 
+    def test_still_exists_live_photo_video_downloads_is_marked_downloaded(self) -> None:
+        """When the still was already on disk and only the Live Photo video downloads now, all files are present."""
+        existing_dir = os.path.join(self.directory, "2024", "01", "15")
+        os.makedirs(existing_dir, exist_ok=True)
+        with open(os.path.join(existing_dir, "IMG_0001.JPG"), "wb") as f:
+            f.write(b"x")
+
+        versions: dict[VersionSize, AssetVersion] = {
+            AssetVersionSize.ORIGINAL: AssetVersion(
+                1, "https://example.com/orig", "public.jpeg", "a"
+            ),
+            LivePhotoVersionSize.ORIGINAL: AssetVersion(
+                2, "https://example.com/lp", "com.apple.quicktime-movie", "b"
+            ),
+        }
+        result = self._run_builder(
+            versions,
+            [AssetVersionSize.ORIGINAL],
+            skip_live_photos=False,
+        )
+        self.assertTrue(result.present)
+        self.assertTrue(result.downloaded)
+
     def test_live_photo_video_download_fails_is_not_marked_downloaded(self) -> None:
         versions: dict[VersionSize, AssetVersion] = {
             AssetVersionSize.ORIGINAL: AssetVersion(
@@ -238,13 +263,14 @@ class DeleteAfterDownloadCliSafetyTestCase(TestCase):
         base_dir: str,
         extra_args: List[str],
         files_to_download: List[Tuple[str, str]],
+        files_to_create: List[Tuple[str, str, int]] | None = None,
     ) -> Any:
         return run_icloudpd_test(
             self.assertEqual,
             self.root_path,
             base_dir,
             "listing_photos.yml",
-            [],
+            files_to_create or [],
             files_to_download,
             [
                 "--username",
@@ -290,6 +316,35 @@ class DeleteAfterDownloadCliSafetyTestCase(TestCase):
             )
 
         delete_photo.assert_not_called()
+        self.assertIn(
+            "Not deleting IMG_7409.JPG from iCloud: it is not present locally", result.output
+        )
+        self.assertEqual(result.exit_code, 0)
+
+    def test_cli_keeps_photo_when_forced_size_is_missing(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+
+        with (
+            mock.patch.object(PhotoAsset, "versions", new_callable=mock.PropertyMock) as versions,
+            mock.patch("icloudpd.download.download_media", side_effect=_write_fake_file),
+            mock.patch("icloudpd.base.delete_photo") as delete_photo,
+        ):
+            versions.return_value = {
+                AssetVersionSize.ORIGINAL: AssetVersion(
+                    1, "https://example.com/orig", "public.jpeg", "a"
+                ),
+            }
+            _, result = self._run_delete_after_download(
+                base_dir,
+                ["--size", "original", "--size", "medium", "--force-size", "--skip-live-photos"],
+                [("2018/07/31", "IMG_7409.JPG")],
+            )
+
+        delete_photo.assert_not_called()
+        self.assertIn("medium size does not exist for IMG_7409.JPG. Skipping...", result.output)
+        self.assertIn(
+            "Not deleting IMG_7409.JPG from iCloud: it is not present locally", result.output
+        )
         self.assertEqual(result.exit_code, 0)
 
     def test_cli_keeps_live_photo_without_requested_video_size(self) -> None:
@@ -315,4 +370,33 @@ class DeleteAfterDownloadCliSafetyTestCase(TestCase):
             )
 
         delete_photo.assert_not_called()
+        self.assertIn(
+            "Not deleting IMG_7409.JPG from iCloud: it is not present locally", result.output
+        )
+        self.assertEqual(result.exit_code, 0)
+
+    def test_cli_deletes_live_photo_when_still_existed_and_video_downloads(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+
+        with (
+            mock.patch.object(PhotoAsset, "versions", new_callable=mock.PropertyMock) as versions,
+            mock.patch("icloudpd.download.download_media", side_effect=_write_fake_file),
+            mock.patch("icloudpd.base.delete_photo", return_value=True) as delete_photo,
+        ):
+            versions.return_value = {
+                AssetVersionSize.ORIGINAL: AssetVersion(
+                    1, "https://example.com/orig", "public.jpeg", "a"
+                ),
+                LivePhotoVersionSize.ORIGINAL: AssetVersion(
+                    2, "https://example.com/lp", "com.apple.quicktime-movie", "b"
+                ),
+            }
+            _, result = self._run_delete_after_download(
+                base_dir,
+                [],
+                [("2018/07/31", "IMG_7409.MOV")],
+                files_to_create=[("2018/07/31", "IMG_7409.JPG", 1)],
+            )
+
+        delete_photo.assert_called_once()
         self.assertEqual(result.exit_code, 0)
