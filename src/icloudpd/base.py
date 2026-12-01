@@ -1437,13 +1437,26 @@ def _asset_names(asset: PhotoAsset) -> set[str]:
     }
 
 
-def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
-    """Name and size must be equal, and so must the date (within the tolerance) when the line has one."""
-    if asset.size != entry.size or entry.key not in _asset_names(asset):
-        return False
+def _asset_size(asset: PhotoAsset) -> int | None:
+    """Original asset size, or None when iCloud omitted resOriginalRes (damaged/incomplete asset)."""
+    try:
+        return asset.size
+    except KeyError:
+        return None
+
+
+def _entry_date_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
     if entry.timestamp is None:
         return True
     return abs(asset.asset_date.timestamp() - entry.timestamp) <= DELETE_LIST_DATE_TOLERANCE_SECONDS
+
+
+def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
+    """Name and size must be equal, and so must the date (within the tolerance) when the line has one."""
+    size = _asset_size(asset)
+    if size is None or size != entry.size or entry.key not in _asset_names(asset):
+        return False
+    return _entry_date_matches(entry, asset)
 
 
 def _rank_date(
@@ -1528,11 +1541,29 @@ def delete_from_list(
 
     album = library_object.all
     wanted = {(entry.key, entry.size) for entry in entries}
-    seen: Dict[str, PhotoAsset] = {}  # assets with the name and size of some line, by id
+    wanted_names = {entry.key for entry in entries}
+    seen: Dict[str, PhotoAsset] = {}  # matching assets by unique CPLAsset recordName
+    unsized: Dict[
+        str, PhotoAsset
+    ] = {}  # damaged assets missing resOriginalRes whose name matches a line
 
     def consider(asset: PhotoAsset) -> None:
-        if any((name, asset.size) in wanted for name in _asset_names(asset)):
-            seen[asset.id] = asset
+        names = _asset_names(asset)
+        size = _asset_size(asset)
+        if size is None:
+            if any(name in wanted_names for name in names):
+                record_id = asset._asset_record["recordName"]
+                if record_id not in unsized:
+                    logger.warning(
+                        "Asset %s (%s) is missing original size metadata (resOriginalRes); "
+                        "treating it as a possible match",
+                        asset.filename,
+                        record_id,
+                    )
+                    unsized[record_id] = asset
+            return
+        if any((name, size) in wanted for name in names):
+            seen[asset._asset_record["recordName"]] = asset
 
     dated = [entry for entry in entries if entry.timestamp is not None]
     missing: List[DeleteEntry] = []  # dated entries the search by date did not find
@@ -1592,6 +1623,12 @@ def delete_from_list(
     requested: Dict[str, int] = {}  # asset id -> the line that asked for it
     for entry in entries:
         found = [asset for asset in seen.values() if _entry_matches(entry, asset)]
+        possible_damaged = [
+            asset
+            for asset in unsized.values()
+            if entry.key in _asset_names(asset)
+            and (_entry_date_matches(entry, asset) or not asset.has_asset_date)
+        ]
         described = f"{entry.name} {entry.size}" + (
             " taken "
             + datetime.datetime.fromtimestamp(entry.timestamp, datetime.UTC).isoformat(
@@ -1600,17 +1637,18 @@ def delete_from_list(
             if entry.timestamp is not None
             else ""
         )
-        if len(found) == 1:
+        if len(found) == 1 and not possible_damaged:
             asset = found[0]
-            if asset.id in requested:
+            record_id = asset._asset_record["recordName"]
+            if record_id in requested:
                 logger.warning(
                     "Line %d is the same photo as line %d, nothing more to do: %s",
                     entry.line,
-                    requested[asset.id],
+                    requested[record_id],
                     described,
                 )
                 continue
-            requested[asset.id] = entry.line
+            requested[record_id] = entry.line
             if dry_run:
                 delete_photo_dry_run(logger, library_object, asset, filename_builder)
                 deleted += 1
@@ -1625,16 +1663,26 @@ def delete_from_list(
                     deleted += 1
                 else:
                     failed += 1
-        elif len(found) == 0:
+        elif len(found) == 0 and not possible_damaged:
             logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
             not_found += 1
         else:
-            logger.warning(
-                "Ambiguous, %d assets in iCloud match (line %d): %s. Skipping",
-                len(found),
-                entry.line,
-                described,
-            )
+            if possible_damaged:
+                logger.warning(
+                    "Ambiguous, %d asset(s) in iCloud match (%d missing original size metadata) "
+                    "(line %d): %s. Skipping",
+                    len(found) + len(possible_damaged),
+                    len(possible_damaged),
+                    entry.line,
+                    described,
+                )
+            else:
+                logger.warning(
+                    "Ambiguous, %d assets in iCloud match (line %d): %s. Skipping",
+                    len(found),
+                    entry.line,
+                    described,
+                )
             ambiguous += 1
     logger.info(
         "Delete list summary: %s=%d not_found=%d failed=%d ambiguous=%d",

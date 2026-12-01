@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import datetime
 import io
@@ -18,7 +19,7 @@ from icloudpd.base import (
 from icloudpd.cli import cli, parse
 from pyicloud_ipd.exceptions import PyiCloudAPIResponseException
 from pyicloud_ipd.file_match import FileMatchPolicy
-from pyicloud_ipd.services.photos import apply_file_match_policy
+from pyicloud_ipd.services.photos import PhotoAsset, apply_file_match_policy
 
 UTC = datetime.UTC
 BASE = datetime.datetime(2026, 1, 1, tzinfo=UTC)
@@ -27,6 +28,7 @@ BASE = datetime.datetime(2026, 1, 1, tzinfo=UTC)
 class FakeAsset:
     def __init__(self, asset_id: str, filename: str, size: int, date: datetime.datetime) -> None:
         self.id = asset_id
+        self._asset_record = {"recordName": asset_id}
         self.filename = filename
         self.size = size
         self.asset_date = date
@@ -445,6 +447,186 @@ class DeleteFromListTestCase(TestCase):
         status, real, _ = self.run_delete(library, f"IMG_0005.HEIC\t1005\t{unix(5)}\n")
         self.assertEqual(status, 1)
         real.assert_not_called()
+
+    def test_shared_master_duplicate_assets_are_treated_as_ambiguous(self) -> None:
+        """Two CPLAssets sharing one CPLMaster (e.g. Photos' Duplicate) have the same asset.id
+        but different CPLAsset recordNames; --delete-list must treat them as ambiguous."""
+        ts_ms = int((BASE + datetime.timedelta(hours=5)).timestamp() * 1000)
+        master_record: dict[str, Any] = {
+            "recordName": "MASTER_SHARED_1",
+            "fields": {
+                "filenameEnc": {
+                    "type": "ENCRYPTED_BYTES",
+                    "value": base64.b64encode(b"IMG_DUP.HEIC").decode("ascii"),
+                },
+                "itemType": {"value": "public.heic"},
+                "resOriginalRes": {"value": {"size": 2048}},
+            },
+        }
+        asset_one = PhotoAsset(
+            master_record,
+            {
+                "recordName": "ASSET_1",
+                "recordChangeTag": "t1",
+                "fields": {"assetDate": {"value": ts_ms}},
+            },
+        )
+        asset_two = PhotoAsset(
+            master_record,
+            {
+                "recordName": "ASSET_2",
+                "recordChangeTag": "t2",
+                "fields": {"assetDate": {"value": ts_ms + 10_000}},
+            },
+        )
+        library = FakeLibrary(FakeAlbum([asset_one, asset_two]))  # type: ignore[list-item]
+        status, real, logger = self.run_with_logger(library, f"IMG_DUP.HEIC\t2048\t{unix(5)}\n")
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        ambiguous_logs = [
+            c for c in logger.warning.call_args_list if c.args[0].startswith("Ambiguous,")
+        ]
+        self.assertEqual(len(ambiguous_logs), 1)
+        self.assertEqual(ambiguous_logs[0].args[1], 2)
+        self.assertEqual(logger.info.call_args_list[-1].args[1:], ("deleted", 0, 0, 0, 1))
+
+    def test_shared_master_assets_with_distinct_dates_delete_both_lines(self) -> None:
+        """Two CPLAssets sharing one CPLMaster with different dates are distinct assets."""
+        ts1_ms = int((BASE + datetime.timedelta(hours=5)).timestamp() * 1000)
+        ts2_ms = int((BASE + datetime.timedelta(hours=8)).timestamp() * 1000)
+        master_record: dict[str, Any] = {
+            "recordName": "MASTER_SHARED_2",
+            "fields": {
+                "filenameEnc": {
+                    "type": "ENCRYPTED_BYTES",
+                    "value": base64.b64encode(b"IMG_DUP2.HEIC").decode("ascii"),
+                },
+                "itemType": {"value": "public.heic"},
+                "resOriginalRes": {"value": {"size": 2048}},
+            },
+        }
+        asset_one = PhotoAsset(
+            master_record,
+            {
+                "recordName": "ASSET_A",
+                "recordChangeTag": "t1",
+                "fields": {"assetDate": {"value": ts1_ms}},
+            },
+        )
+        asset_two = PhotoAsset(
+            master_record,
+            {
+                "recordName": "ASSET_B",
+                "recordChangeTag": "t2",
+                "fields": {"assetDate": {"value": ts2_ms}},
+            },
+        )
+        library = FakeLibrary(FakeAlbum([asset_one, asset_two]))  # type: ignore[list-item]
+        status, real, _ = self.run_delete(
+            library,
+            f"IMG_DUP2.HEIC\t2048\t{unix(5)}\nIMG_DUP2.HEIC\t2048\t{unix(8)}\n",
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(real.call_count, 2)
+        deleted_records = {call.args[2]._asset_record["recordName"] for call in real.call_args_list}
+        self.assertEqual(deleted_records, {"ASSET_A", "ASSET_B"})
+
+    def test_asset_missing_res_original_res_does_not_crash_delete_list(self) -> None:
+        """Damaged assets without resOriginalRes must be skipped rather than crashing with KeyError."""
+        ts_ms = int((BASE + datetime.timedelta(hours=5)).timestamp() * 1000)
+        damaged = PhotoAsset(
+            {
+                "recordName": "MASTER_DAMAGED",
+                "fields": {
+                    "filenameEnc": {
+                        "type": "ENCRYPTED_BYTES",
+                        "value": base64.b64encode(b"IMG_BROKEN.HEIC").decode("ascii"),
+                    },
+                    "itemType": {"value": "public.heic"},
+                },
+            },
+            {
+                "recordName": "ASSET_DAMAGED",
+                "recordChangeTag": "t0",
+                "fields": {"assetDate": {"value": ts_ms + 60_000}},
+            },
+        )
+        valid = PhotoAsset(
+            {
+                "recordName": "MASTER_VALID",
+                "fields": {
+                    "filenameEnc": {
+                        "type": "ENCRYPTED_BYTES",
+                        "value": base64.b64encode(b"IMG_OK.HEIC").decode("ascii"),
+                    },
+                    "itemType": {"value": "public.heic"},
+                    "resOriginalRes": {"value": {"size": 4096}},
+                },
+            },
+            {
+                "recordName": "ASSET_VALID",
+                "recordChangeTag": "t1",
+                "fields": {"assetDate": {"value": ts_ms}},
+            },
+        )
+        library = FakeLibrary(FakeAlbum([damaged, valid]))  # type: ignore[list-item]
+        status, real, _ = self.run_delete(library, f"IMG_OK.HEIC\t4096\t{unix(5)}\n")
+        self.assertEqual(status, 0)
+        real.assert_called_once()
+        self.assertEqual(real.call_args.args[2]._asset_record["recordName"], "ASSET_VALID")
+
+    def test_damaged_asset_matching_entry_name_and_date_makes_line_ambiguous(self) -> None:
+        """If a damaged asset without resOriginalRes matches a line's name and date,
+        do not treat another intact asset as a unique match; log and report ambiguous."""
+        ts_ms = int((BASE + datetime.timedelta(hours=5)).timestamp() * 1000)
+        damaged = PhotoAsset(
+            {
+                "recordName": "MASTER_DAMAGED_SAME",
+                "fields": {
+                    "filenameEnc": {
+                        "type": "ENCRYPTED_BYTES",
+                        "value": base64.b64encode(b"IMG_SAME.HEIC").decode("ascii"),
+                    },
+                    "itemType": {"value": "public.heic"},
+                },
+            },
+            {
+                "recordName": "ASSET_DAMAGED_SAME",
+                "recordChangeTag": "t0",
+                "fields": {"assetDate": {"value": ts_ms}},
+            },
+        )
+        valid = PhotoAsset(
+            {
+                "recordName": "MASTER_VALID_SAME",
+                "fields": {
+                    "filenameEnc": {
+                        "type": "ENCRYPTED_BYTES",
+                        "value": base64.b64encode(b"IMG_SAME.HEIC").decode("ascii"),
+                    },
+                    "itemType": {"value": "public.heic"},
+                    "resOriginalRes": {"value": {"size": 4096}},
+                },
+            },
+            {
+                "recordName": "ASSET_VALID_SAME",
+                "recordChangeTag": "t1",
+                "fields": {"assetDate": {"value": ts_ms}},
+            },
+        )
+        library = FakeLibrary(FakeAlbum([damaged, valid]))  # type: ignore[list-item]
+        status, real, logger = self.run_with_logger(library, f"IMG_SAME.HEIC\t4096\t{unix(5)}\n")
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertTrue(
+            any("resOriginalRes" in c.args[0] for c in logger.warning.call_args_list),
+            "expected warning about missing resOriginalRes",
+        )
+        self.assertTrue(
+            any(c.args[0].startswith("Ambiguous,") for c in logger.warning.call_args_list),
+            "expected Ambiguous warning",
+        )
+        self.assertEqual(logger.info.call_args_list[-1].args[1:], ("deleted", 0, 0, 0, 1))
 
     def test_refuses_list_longer_than_max(self) -> None:
         content = "".join(f"IMG_{i:04d}.HEIC\t{1000 + i}\t{unix(i)}\n" for i in range(3))
