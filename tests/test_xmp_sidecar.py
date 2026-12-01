@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 from foundation import version_info
 from icloudpd.base import download_builder, lp_filename_concatinator
 from icloudpd.counter import Counter
-from icloudpd.xmp_sidecar import XMPMetadata, build_metadata, generate_xmp_file
+from icloudpd.xmp_sidecar import XMPMetadata, build_metadata, generate_xml, generate_xmp_file
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.item_type import AssetItemType
@@ -181,6 +181,83 @@ class UndecodableXMPFields(TestCase):
         self.assertIsNone(metadata.GPSLatitude)
         self.assertIsNone(metadata.GPSLongitude)
         self.assertEqual(metadata.Title, "Title Here")
+
+    def test_undecodable_caption_and_description_are_left_out(self) -> None:
+        metadata = build_metadata(
+            self.asset_record(
+                captionEnc="!!!not-valid-base64!!!",
+                extendedDescEnc=_b64(b"\xff\xfe"),
+            )
+        )
+        self.assertIsNone(metadata.Title)
+        self.assertIsNone(metadata.Description)
+        self.assertIsNotNone(metadata.CreateDate)
+
+    def test_zero_latitude_and_longitude_are_written_to_xml(self) -> None:
+        metadata = XMPMetadata(
+            XMPToolkit="icloudpd test",
+            Title=None,
+            Description=None,
+            Orientation=None,
+            Make=None,
+            DigitalSourceType=None,
+            Keywords=None,
+            GPSAltitude=0.0,
+            GPSLatitude=0.0,
+            GPSLongitude=0.0,
+            GPSSpeed=0.0,
+            GPSTimeStamp=None,
+            CreateDate=None,
+            Rating=None,
+        )
+        xml_doc = generate_xml(metadata)
+        parsed = ElementTree.fromstring(
+            ElementTree.tostring(xml_doc, encoding="utf-8", xml_declaration=True)
+        )
+        exif_ns = "http://ns.adobe.com/exif/1.0/"
+        self.assertEqual(parsed.findtext(f".//{{{exif_ns}}}GPSLatitude"), "0.0")
+        self.assertEqual(parsed.findtext(f".//{{{exif_ns}}}GPSLongitude"), "0.0")
+        # iCloud uses 0.0 as a "not set" placeholder for altitude and speed
+        self.assertIsNone(parsed.find(f".//{{{exif_ns}}}GPSAltitude"))
+        self.assertIsNone(parsed.find(f".//{{{exif_ns}}}GPSSpeed"))
+
+    def test_real_location_zero_placeholders_are_omitted_from_xml(self) -> None:
+        """Real iCloud locationEnc records with 0.0 speed or altitude placeholders must not emit
+        bogus exif:GPSSpeed / exif:GPSAltitude elements."""
+        exif_ns = "http://ns.adobe.com/exif/1.0/"
+
+        # Fixture with speed: 0.0, vertAcc: 0.0, horzAcc: 0.0 (and real non-zero altitude)
+        binary_location = "YnBsaXN0MDDYAQIDBAUGBwgJCQoLCQwNCVZjb3Vyc2VVc3BlZWRTYWx0U2xvbld2ZXJ0QWNjU2xhdFl0aW1lc3RhbXBXaG9yekFjYyMAAAAAAAAAACNAdG9H6P0fpCNAWL2oZnRhiiNAMtKmTC+DezMAAAAAAAAAAAgZICYqLjY6RExVXmdwAAAAAAAAAQEAAAAAAAAADgAAAAAAAAAAAAAAAAAAAHk="
+        metadata = build_metadata(self.asset_record(locationEnc=binary_location))
+        parsed = ElementTree.fromstring(
+            ElementTree.tostring(generate_xml(metadata), encoding="utf-8", xml_declaration=True)
+        )
+        self.assertEqual(parsed.findtext(f".//{{{exif_ns}}}GPSLatitude"), "18.82285")
+        self.assertEqual(parsed.findtext(f".//{{{exif_ns}}}GPSLongitude"), "98.96340333333333")
+        self.assertIsNotNone(parsed.find(f".//{{{exif_ns}}}GPSAltitude"))
+        self.assertIsNone(parsed.find(f".//{{{exif_ns}}}GPSSpeed"))
+
+        # Fixture from #1059 with alt: 0.0 and vertAcc: 0.0 at a location well above sea level
+        xml_location = "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pgo8IURPQ1RZUEUgcGxpc3QgUFVCTElDICItLy9BcHBsZS8vRFREIFBMSVNUIDEuMC8vRU4iICJodHRwOi8vd3d3LmFwcGxlLmNvbS9EVERzL1Byb3BlcnR5TGlzdC0xLjAuZHRkIj4KPHBsaXN0IHZlcnNpb249IjEuMCI+Cgk8ZGljdD4KCQk8a2V5PnZlcnRBY2M8L2tleT4KCQk8cmVhbD4wLjA8L3JlYWw+CgoJCTxrZXk+YWx0PC9rZXk+CgkJPHJlYWw+MC4wPC9yZWFsPgoKCQk8a2V5Pmxvbjwva2V5PgoJCTxyZWFsPi0xMjIuODgxNTY2NjY2NjY2NjY8L3JlYWw+CgoJCTxrZXk+bGF0PC9rZXk+CgkJPHJlYWw+NTAuMDk0MTgzMzMzMzMzMzM8L3JlYWw+CgoJCTxrZXk+dGltZXN0YW1wPC9rZXk+CgkJPGRhdGU+MjAyMC0wMi0yOVQxODozNTo0OVo8L2RhdGU+CgoJPC9kaWN0Pgo8L3BsaXN0Pg=="
+        metadata_xml = build_metadata(self.asset_record(locationEnc=xml_location))
+        parsed_xml = ElementTree.fromstring(
+            ElementTree.tostring(generate_xml(metadata_xml), encoding="utf-8", xml_declaration=True)
+        )
+        self.assertEqual(parsed_xml.findtext(f".//{{{exif_ns}}}GPSLatitude"), "50.09418333333333")
+        self.assertEqual(
+            parsed_xml.findtext(f".//{{{exif_ns}}}GPSLongitude"), "-122.88156666666666"
+        )
+        self.assertIsNone(parsed_xml.find(f".//{{{exif_ns}}}GPSAltitude"))
+        self.assertIsNone(parsed_xml.find(f".//{{{exif_ns}}}GPSSpeed"))
+
+    def test_asset_without_location_has_no_gps_elements(self) -> None:
+        metadata = build_metadata(self.asset_record())
+        parsed = ElementTree.fromstring(
+            ElementTree.tostring(generate_xml(metadata), encoding="utf-8", xml_declaration=True)
+        )
+        exif_ns = "http://ns.adobe.com/exif/1.0/"
+        gps_elements = [el for el in parsed.iter() if el.tag.startswith(f"{{{exif_ns}}}GPS")]
+        self.assertEqual(gps_elements, [])
 
     def test_sidecar_failure_does_not_stop_the_download(self) -> None:
         logger = logging.getLogger("test_xmp_sidecar")
