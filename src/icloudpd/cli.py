@@ -130,7 +130,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
     )
     cloned.add_argument(
         "--skip-live-photos",
-        help="Don't download any live photos (default: download live photos)",
+        help="Don't download the video part of Live Photos; the still image is still downloaded (default: download both)",
         action="store_true",
     )
     cloned.add_argument(

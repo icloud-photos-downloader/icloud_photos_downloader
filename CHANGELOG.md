@@ -13,6 +13,7 @@
 - fix: only the library that is used has its indexing state checked (so `--library SharedSync-…` runs even while `PrimarySync` is still indexing, and `--list-libraries` skips indexing checks), and the indexing error message names that library [#1511](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1511)
 - fix: `--delete-list` now tracks matching assets by their unique `CPLAsset` record ID instead of the shared `CPLMaster` ID (so duplicated assets sharing one master are treated as ambiguous rather than deleting one silently, and separate lines for distinct-date assets sharing a master are both found instead of colliding in `seen`), and handles assets missing `resOriginalRes` without crashing with `KeyError` (logging a warning and treating any matching damaged asset as ambiguous rather than deleting an intact asset)
 - fix: XMP sidecars now preserve `0.0` `GPSLatitude` and `GPSLongitude` values instead of omitting them, and leave out undecodable `captionEnc`/`extendedDescEnc` fields instead of aborting the whole sidecar
+- fix: `--help` described `--skip-live-photos` as not downloading Live Photos at all; it skips only their video part, as the reference docs say [#1298](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1298)
 
 ## 1.35.0 (2026-11-27)
 
