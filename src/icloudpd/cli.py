@@ -465,6 +465,13 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
         type=lower,
     )
     cloned.add_argument(
+        "--mfa-no-auto-push",
+        help="With --mfa-provider console, do not send the sign-in prompt to your Apple devices "
+        "before asking for the code, so the code can be sent by SMS without a prompt appearing",
+        default=False,
+        action="store_true",
+    )
+    cloned.add_argument(
         "--webui-host",
         help="Address the WebUI server listens on. Use 127.0.0.1 to allow access from this computer only. Default: %(default)s",
         default="0.0.0.0",
@@ -659,6 +666,7 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
                 )
             ),
             mfa_provider=MFAProvider(global_ns.mfa_provider),
+            mfa_auto_push=not global_ns.mfa_no_auto_push,
             webui_host=global_ns.webui_host,
         ),
         user_nses,

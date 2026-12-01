@@ -841,6 +841,20 @@ code 2 without doing anything. The rejected combinations are listed with each op
     Details in the [MFA providers](authentication) section.
     ```
 
+(mfa-no-auto-push-parameter)=
+`--mfa-no-auto-push`
+
+:   With `--mfa-provider console`, do not send the sign-in prompt to your Apple devices before asking
+    for the code. By default `icloudpd` triggers that prompt first, so every trusted device shows
+    "Allow sign in?" even when you then choose to get the code by SMS. Use this option when the
+    code is meant to come by SMS only, for example for a family member's device that should not
+    be prompted. Has no effect with `--mfa-provider webui`.
+
+    Global option.
+
+    ```{versionadded} 1.36.0
+    ```
+
 (webui-host-parameter)=
 `--webui-host X`
 
