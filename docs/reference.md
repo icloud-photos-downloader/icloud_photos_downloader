@@ -241,10 +241,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
 (ignore-indexing-state-parameter)=
 `--ignore-indexing-state`
     
-:   Continues when iCloud keeps reporting the library as still indexing. Without it, icloudpd
-    checks the indexing state up to 15 times, about 4 seconds apart, and stops with "Apple iCloud
-    Photo Library has not finished indexing yet" if iCloud never answers that indexing has
-    finished. iCloud can keep giving that answer for hours for a library that lists normally.
+:   Continues when iCloud keeps reporting the selected library as still indexing. Only the library
+    that is used is checked (`--list-libraries` skips the check). Without this option, icloudpd
+    checks the indexing state up to 15 times, about 4 seconds apart, and stops with
+    "Apple iCloud Photo Library (<zone>) has not finished indexing yet" if iCloud never answers that
+    indexing has finished. iCloud can keep giving that answer for hours for a library that lists
+    normally.
 
     With this option, icloudpd continues after the last check if every answer said the library is
     still indexing, and logs a warning that the listing may be incomplete. The message at the end

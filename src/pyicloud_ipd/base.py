@@ -1091,7 +1091,7 @@ class PyiCloudService:
 
     @property
     def photos(self) -> PhotosService:
-        """Gets the 'Photo' service."""
+        """Gets the 'Photo' service, deferring indexing checks until library selection."""
         if not self._photos:
             service_root = self._get_webservice_url("ckdatabasews")
             self._photos = PhotosService(
@@ -1099,6 +1099,7 @@ class PyiCloudService:
                 self.session,
                 self.params,
                 ignore_indexing_state=self.ignore_indexing_state,
+                check_indexing_state=False,
             )
         return self._photos
 

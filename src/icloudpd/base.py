@@ -1722,31 +1722,36 @@ def core_single_run(
                 logger.info("Authentication completed successfully")
                 return 0
 
-            elif user_config.list_libraries:
-                library_names = (
-                    icloud.photos.private_libraries.keys() | icloud.photos.shared_libraries.keys()
-                )
-                print(*library_names, sep="\n")
-                return 0
-
             else:
+                photos_service = icloud.photos
+
+                if user_config.list_libraries:
+                    library_names = (
+                        photos_service.private_libraries.keys()
+                        | photos_service.shared_libraries.keys()
+                    )
+                    print(*library_names, sep="\n")
+                    return 0
+
                 # Access to the selected library. Defaults to the primary photos object.
                 if user_config.library:
-                    if user_config.library in icloud.photos.private_libraries:
-                        library_object: PhotoLibrary = icloud.photos.private_libraries[
+                    if user_config.library in photos_service.private_libraries:
+                        library_object: PhotoLibrary = photos_service.private_libraries[
                             user_config.library
                         ]
                     elif user_config.library == "PrimarySync":
                         # the default: on accounts whose library moved to another zone, such as
                         # PrimarySync1 (#1361), the primary library is that zone
-                        library_object = icloud.photos
-                    elif user_config.library in icloud.photos.shared_libraries:
-                        library_object = icloud.photos.shared_libraries[user_config.library]
+                        library_object = photos_service
+                    elif user_config.library in photos_service.shared_libraries:
+                        library_object = photos_service.shared_libraries[user_config.library]
                     else:
                         logger.error("Unknown library: %s", user_config.library)
                         return 1
                 else:
-                    library_object = icloud.photos
+                    library_object = photos_service
+
+                library_object.ensure_indexing_checked()
 
                 if user_config.delete_list is not None:
                     return delete_from_list(
