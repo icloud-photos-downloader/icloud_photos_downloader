@@ -812,6 +812,13 @@ def cli() -> int:
             print(delete_list_message)
             return 2
 
+        elif not global_ns.mfa_auto_push and global_ns.mfa_provider == MFAProvider.WEBUI:
+            print(
+                "--mfa-no-auto-push cannot be combined with --mfa-provider webui, "
+                "which always sends the prompt to your devices"
+            )
+            return 2
+
         # check required directory param only if not list albums
         elif [
             user_ns
