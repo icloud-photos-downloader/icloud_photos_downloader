@@ -85,5 +85,6 @@ class GlobalConfig:
     watch_with_interval: int | None
     password_providers: Sequence[PasswordProvider]
     mfa_provider: MFAProvider
+    mfa_auto_push: bool = True
     webui_host: str = "0.0.0.0"
     webui_api: bool = False
