@@ -1758,6 +1758,7 @@ def core_single_run(
                 os.environ.get("CLIENT_ID"),
                 user_config.adp_web_access,
                 user_config.ignore_indexing_state,
+                global_config.mfa_auto_push,
             )
 
             # dump captured responses for debugging

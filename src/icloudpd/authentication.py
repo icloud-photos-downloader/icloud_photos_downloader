@@ -71,6 +71,7 @@ def authenticator(
     client_id: str | None = None,
     adp_web_access: bool = False,
     ignore_indexing_state: bool = False,
+    mfa_auto_push: bool = True,
 ) -> PyiCloudService:
     """Authenticate with iCloud username and password"""
     logger.debug("Authenticating...")
@@ -117,7 +118,7 @@ def authenticator(
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
         else:
-            request_2fa(icloud, logger)
+            request_2fa(icloud, logger, mfa_auto_push)
 
     elif icloud.requires_2sa:
         logger.info("Two-step authentication is required (2sa)")
@@ -178,7 +179,7 @@ def request_2sa(icloud: PyiCloudService, logger: logging.Logger) -> None:
     )
 
 
-def request_2fa(icloud: PyiCloudService, logger: logging.Logger) -> None:
+def request_2fa(icloud: PyiCloudService, logger: logging.Logger, auto_push: bool = True) -> None:
     """Request two-factor authentication."""
     devices = icloud.get_trusted_phone_numbers()
 
@@ -193,9 +194,21 @@ def request_2fa(icloud: PyiCloudService, logger: logging.Logger) -> None:
     # Apple's auth flow (2026+) requires a PUT to /verify/trusteddevice/securitycode
     # to initiate code delivery. Failure is non-fatal — the user can still enter
     # a code if it arrives via another path.
-    if not icloud.trigger_push_notification():
+    # With --mfa-no-auto-push the push is skipped, so a device is not prompted
+    # when the code is going to be sent by SMS instead. Without a trusted phone
+    # number there is no SMS to choose, so the push is sent anyway.
+    if not auto_push and devices:
+        logger.debug("2FA push notification skipped (--mfa-no-auto-push)")
+        logger.info(
+            "No prompt was sent to your Apple devices. Pick a phone number to get a text message, "
+            "or get a code on a device (Settings > your name > Sign-In & Security > "
+            "Get Verification Code)"
+        )
+    elif not icloud.trigger_push_notification():
         logger.debug("Failed to trigger 2FA push notification, continuing anyway")
     else:
+        if not auto_push:
+            logger.debug("--mfa-no-auto-push ignored: no trusted phone number to send an SMS to")
         logger.debug("2FA push notification triggered")
 
     devices_count = len(devices)

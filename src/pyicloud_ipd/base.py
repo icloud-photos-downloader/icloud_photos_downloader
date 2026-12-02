@@ -831,9 +831,30 @@ class PyiCloudService:
         with self.use_rules(rules):
             response = self.send_request(request)
 
-        if response.ok:
-            return self.trust_session()
+        # Apple can answer a correct SMS code with HTTP 409 and
+        # `securityCode.valid: true`, so the status alone does not tell.
+        # Trust the body: success only when `valid` is true; `valid: false`,
+        # locked or too-many-codes answers stay a wrong code.
+        if self._sms_code_is_valid(response):
+            return self.trust_session() and not self.requires_2sa
         return False
+
+    @staticmethod
+    def _sms_code_is_valid(response: Response) -> bool:
+        """2xx is a success unless the body says otherwise; a non-2xx answer
+        counts only when the body explicitly reports ``valid: true``."""
+        try:
+            body = response.json()
+        except ValueError:
+            return bool(response.ok)
+        security_code = body.get("securityCode") if isinstance(body, dict) else None
+        if not isinstance(security_code, dict):
+            return bool(response.ok)
+        if security_code.get("tooManyCodesValidated") or security_code.get("securityCodeLocked"):
+            return False
+        if response.ok:
+            return security_code.get("valid") is not False
+        return security_code.get("valid") is True
 
     def validate_2fa_code(self, code: str) -> bool:
         """Verifies a verification code received via Apple's 2FA system (HSA2)."""
