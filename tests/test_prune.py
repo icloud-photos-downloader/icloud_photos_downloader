@@ -581,6 +581,24 @@ def test_failed_run_does_not_prune_or_advance_snapshot(tmp_path: Path, failure: 
     assert_lock_available(tmp_path)
 
 
+def test_count_with_items_icloud_does_not_list_does_not_prune(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """iCloud counts more than it lists and asking again returns no more (#1523): the run
+    succeeds, but pruning is still skipped"""
+    download = downloader_for(tmp_path)
+    assert run_shared_download(tmp_path, library(photo("removed"), photo("kept")), download) == 0
+    target = tmp_path / PruneSnapshot.filename
+    before = target.read_bytes()
+    current = library(photo("kept"))
+    current.all.__len__.return_value = 2
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False):
+        assert run_shared_download(tmp_path, current, download) == 0
+    assert (tmp_path / "removed.JPG").exists()
+    assert target.read_bytes() == before
+    assert "--prune-orphans skipped for this run" in caplog.text
+
+
 def test_preexisting_files_are_not_adopted(tmp_path: Path) -> None:
     target = tmp_path / "removed.JPG"
     target.write_bytes(b"untracked")

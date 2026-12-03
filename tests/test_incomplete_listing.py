@@ -78,7 +78,7 @@ class IncompleteListingTestCase(TestCase):
         self.assertEqual(0, exit_code)
         self.assertIn(
             "iCloud counts 3 items in the library but lists 1, and asking again returned no more, "
-            "so the listing is complete",
+            "so the listing is treated as complete",
             output,
         )
         self.assertNotIn("skipped for this run", output)

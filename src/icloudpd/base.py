@@ -1482,7 +1482,8 @@ def _listing_ended_early(album: PhotoAlbum, size: int) -> bool:
     The listing stops at the first page without assets. iCloud's count can include assets
     that the listing never returns (#1523), so a short listing only ended early when iCloud
     still returns an asset at the position where it stopped, or at the last position the
-    count expects (#1390). Anything that fails counts as ended early."""
+    count expects (#1390). `size` is the count minus the assets deleted during the listing.
+    Anything that fails counts as ended early."""
     try:
         for rank in (album.offset, size - 1):
             page = copy.copy(album)
@@ -1976,6 +1977,8 @@ def core_single_run(
                             0 if photos_count is None else photos_count
                         )
                         photos_counter = 0
+                        # deletes during the listing move the later assets one position up
+                        deleted_in_album = 0
 
                         now = datetime.datetime.now(get_localzone())
                         # photos_iterator = iter(photos_enumerator)
@@ -2146,6 +2149,7 @@ def core_single_run(
                                     # a dry run deletes nothing, so the next page still starts after this asset
                                     if deleted and not user_config.dry_run:
                                         photo_album.increment_offset(-1)
+                                        deleted_in_album += 1
 
                                 photos_counter += 1
                                 status_exchange.get_progress().photos_counter = photos_counter
@@ -2179,7 +2183,7 @@ def core_single_run(
                         elif (
                             listed_everything
                             and photos_counter < album_size
-                            and _listing_ended_early(photo_album, album_size)
+                            and _listing_ended_early(photo_album, album_size - deleted_in_album)
                         ):
                             auto_delete_complete = False
                             prune_complete = False
@@ -2211,7 +2215,7 @@ def core_single_run(
                                 ]
                                 logger.warning(
                                     "iCloud counts %d items in %s but lists %d, and asking again "
-                                    "returned no more, so the listing is complete%s",
+                                    "returned no more, so the listing is treated as complete%s",
                                     album_size,
                                     where,
                                     photos_counter,
