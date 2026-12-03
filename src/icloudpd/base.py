@@ -1476,6 +1476,25 @@ def _rank_date(
     return date
 
 
+def _listing_ended_early(album: PhotoAlbum, size: int) -> bool:
+    """Whether a listing that stopped short of the count iCloud gave really ended early.
+
+    The listing stops at the first page without assets. iCloud's count can include assets
+    that the listing never returns (#1523), so a short listing only ended early when iCloud
+    still returns an asset at the position where it stopped, or at the last position the
+    count expects (#1390). Anything that fails counts as ended early."""
+    try:
+        for rank in (album.offset, size - 1):
+            page = copy.copy(album)
+            page.offset = rank
+            page.page_size = 1
+            if next(page.photos, None) is not None:
+                return True
+    except Exception:
+        return True
+    return False
+
+
 def _first_rank_at_or_before(
     album: PhotoAlbum,
     total: int,
@@ -2157,7 +2176,11 @@ def core_single_run(
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
                             )
-                        elif listed_everything and photos_counter < album_size:
+                        elif (
+                            listed_everything
+                            and photos_counter < album_size
+                            and _listing_ended_early(photo_album, album_size)
+                        ):
                             auto_delete_complete = False
                             prune_complete = False
                             listing_incomplete = True
@@ -2170,6 +2193,32 @@ def core_single_run(
                             logger.error(message)
                             status_exchange.get_progress().photos_last_message = message
                         else:
+                            if listed_everything and photos_counter < album_size:
+                                # asking again returned nothing more: iCloud counts assets
+                                # that it doesn't list, so this is not an early end (#1523)
+                                auto_delete_complete = False
+                                prune_complete = False
+                                where = (
+                                    f"album {photo_album}" if str(photo_album) else "the library"
+                                )
+                                skipped = [
+                                    option
+                                    for option, used in (
+                                        ("--auto-delete", user_config.auto_delete),
+                                        ("--prune-orphans", user_config.prune_orphans),
+                                    )
+                                    if used
+                                ]
+                                logger.warning(
+                                    "iCloud counts %d items in %s but lists %d, and asking again "
+                                    "returned no more, so the listing is complete%s",
+                                    album_size,
+                                    where,
+                                    photos_counter,
+                                    f"; {' and '.join(skipped)} skipped for this run"
+                                    if skipped
+                                    else "",
+                                )
                             if user_config.skip_photos or user_config.skip_videos:
                                 photo_video_phrase = (
                                     "photos" if user_config.skip_videos else "videos"
