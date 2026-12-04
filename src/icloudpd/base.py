@@ -2214,8 +2214,10 @@ def core_single_run(
                                     if used
                                 ]
                                 logger.warning(
-                                    "iCloud counts %d items in %s but lists %d, and asking again "
-                                    "returned no more, so the listing is treated as complete%s",
+                                    "iCloud counts %d items in %s but listed %d. Asking again where "
+                                    "the listing ended and at the last counted position returned "
+                                    "nothing more, so the run goes on as complete, but the counts "
+                                    "still don't match%s",
                                     album_size,
                                     where,
                                     photos_counter,

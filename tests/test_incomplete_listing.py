@@ -77,8 +77,9 @@ class IncompleteListingTestCase(TestCase):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
         self.assertEqual(0, exit_code)
         self.assertIn(
-            "iCloud counts 3 items in the library but lists 1, and asking again returned no more, "
-            "so the listing is treated as complete",
+            "iCloud counts 3 items in the library but listed 1. Asking again where the listing "
+            "ended and at the last counted position returned nothing more, so the run goes on as "
+            "complete, but the counts still don't match",
             output,
         )
         self.assertNotIn("skipped for this run", output)
