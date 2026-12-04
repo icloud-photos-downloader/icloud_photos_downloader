@@ -329,9 +329,28 @@ def test_incomplete_runs_never_delete_or_advance(
             exchange.get_progress().cancel = True
 
         current.recently_deleted.__iter__.side_effect = cancel_deleted
-    assert run(tmp_path, current, exchange=exchange) == (1 if failure == "partial" else 0)
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=True):
+        assert run(tmp_path, current, exchange=exchange) == (1 if failure == "partial" else 0)
     assert manifest_path(tmp_path).read_bytes() == before
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
+
+
+def test_count_with_items_icloud_does_not_list_never_deletes(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """iCloud counts more than it lists and asking again returns no more (#1523): the run
+    succeeds, but auto-delete is still skipped"""
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    assert run(tmp_path, library(removed, kept)) == 0
+    assert run(tmp_path, library(kept, deleted=(removed,))) == 0
+    before = manifest_path(tmp_path).read_bytes()
+    current = library(kept, deleted=(removed,))
+    current.all.__len__.return_value = 2
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False):
+        assert run(tmp_path, current) == 0
+    assert manifest_path(tmp_path).read_bytes() == before
+    assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
+    assert "--auto-delete skipped for this run" in caplog.text
 
 
 @pytest.mark.parametrize("failure", ["download", "force-size", "missing-original"])
@@ -411,6 +430,7 @@ def test_xmp_refresh_with_real_writer(
         )
         if change == "write-error"
         else nullcontext(),
+        mock.patch("icloudpd.base._listing_ended_early", return_value=True),
     ):
         run_options = (*extra, "--recent", "2") if change == "external-filtered" else extra
         exchange = StatusExchange()

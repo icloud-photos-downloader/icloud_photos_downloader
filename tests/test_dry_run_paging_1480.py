@@ -236,3 +236,61 @@ class DryRunPaging1480TestCase(TestCase):
         self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
         self.assertEqual(result.output.count("Deleted IMG_7408.JPG in iCloud"), 1)
         self.assertEqual(result.output.count("Deleted IMG_7407.JPG in iCloud"), 1)
+
+    def test_short_listing_after_deletes_is_checked_against_the_shrunk_count(self) -> None:
+        """Deletes during the listing move the later assets up, so the last position the count
+        expects is the count minus the deleted assets when the listing is re-checked (#1523)."""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        paged_request, requested_offsets, assets = make_paged_photos_request(
+            page_size=1, n_assets=3, max_requests=6
+        )
+
+        def delete_and_remove_from_server(
+            logger: Any,
+            library_object: PhotoLibrary,
+            photo: PhotoAsset,
+            filename_builder: Callable[[PhotoAsset], str],
+        ) -> bool:
+            deleted = real_delete_photo(logger, library_object, photo, filename_builder)
+            if deleted:
+                record_name = photo._asset_record["recordName"]
+                assets[:] = [a for a in assets if a["recordName"] != record_name]
+            return deleted
+
+        with (
+            mock.patch("datetime.datetime", wraps=datetime.datetime) as dt_mock,
+            mock.patch.object(PhotoAlbum, "photos_request", paged_request),
+            mock.patch("icloudpd.base.delete_photo", side_effect=delete_and_remove_from_server),
+            # iCloud counts one asset more than it lists
+            mock.patch.object(PhotoAlbum, "__len__", return_value=4),
+            mock.patch("icloudpd.base._listing_ended_early", return_value=False) as ended_early,
+        ):
+            mock_now = datetime.datetime(2018, 7, 31, tzinfo=datetime.UTC)
+            dt_mock.now.return_value = mock_now + datetime.timedelta(days=1)
+            _, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos_keep_icloud_recent_days.yml",
+                LIVE_PHOTOS_ON_DISK,
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--skip-videos",
+                    "--no-progress-bar",
+                    "--threads-num",
+                    "1",
+                    "--keep-icloud-recent-days",
+                    "1",
+                ],
+            )
+
+        self.assertIsNone(result.exception)
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.output.count("Deleted IMG_7408.JPG in iCloud"), 1)
+        self.assertEqual(result.output.count("Deleted IMG_7407.JPG in iCloud"), 1)
+        # 4 counted, 2 deleted during the listing
+        self.assertEqual(2, ended_early.call_args.args[1])

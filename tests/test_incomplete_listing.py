@@ -3,13 +3,17 @@
 The photo listing stops at the first empty page. When iCloud returned an empty page too
 early, the run still ended with "All photos and videos have been downloaded". The run now
 compares the number of listed items with the count iCloud gave for the album.
+
+iCloud's count can also include assets that the listing never returns (#1523). A short listing
+is only an error when iCloud still returns assets when asked again.
 """
 
 import inspect
 import os
-from typing import List
+from typing import Any, Generator, List, cast
 from unittest import TestCase, mock
 
+from icloudpd.base import _listing_ended_early
 from pyicloud_ipd.services.photos import PhotoAlbum
 from tests.helpers import path_from_project_root, run_icloudpd_test
 
@@ -51,7 +55,10 @@ class IncompleteListingTestCase(TestCase):
         self.assertNotIn("iCloud listed only", output)
 
     def test_listing_that_ends_early_is_an_error(self) -> None:
-        with mock.patch.object(PhotoAlbum, "__len__", return_value=3):
+        with (
+            mock.patch.object(PhotoAlbum, "__len__", return_value=3),
+            mock.patch("icloudpd.base._listing_ended_early", return_value=True) as ended_early,
+        ):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
         self.assertEqual(1, exit_code)
         self.assertIn(
@@ -60,9 +67,76 @@ class IncompleteListingTestCase(TestCase):
             output,
         )
         self.assertNotIn("have been downloaded", output)
+        self.assertEqual(3, ended_early.call_args.args[1])
+
+    def test_count_with_items_icloud_does_not_list_is_not_an_error(self) -> None:
+        with (
+            mock.patch.object(PhotoAlbum, "__len__", return_value=3),
+            mock.patch("icloudpd.base._listing_ended_early", return_value=False),
+        ):
+            exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
+        self.assertEqual(0, exit_code)
+        self.assertIn(
+            "iCloud counts 3 items in the library but listed 1. Asking again where the listing "
+            "ended and at the last counted position returned nothing more, so the run goes on as "
+            "complete, but the counts still don't match",
+            output,
+        )
+        self.assertNotIn("skipped for this run", output)
+        self.assertNotIn("iCloud listed only", output)
+        self.assertIn("All photos and videos have been downloaded", output)
 
     def test_recent_lists_fewer_on_purpose(self) -> None:
         with mock.patch.object(PhotoAlbum, "__len__", return_value=3):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], ["--recent", "1"])
         self.assertEqual(0, exit_code)
         self.assertNotIn("iCloud listed only", output)
+
+
+class FakeAlbum:
+    """Answers like the listing: an asset at each position in `listed`, nothing elsewhere"""
+
+    def __init__(self, listed: range, stopped_at: int, error: bool = False) -> None:
+        self.listed = listed
+        self.offset = stopped_at
+        self.page_size = 100
+        self.error = error
+        self.asked: List[int] = []
+
+    def __copy__(self) -> "FakeAlbum":
+        page = FakeAlbum(self.listed, self.offset, self.error)
+        page.asked = self.asked
+        return page
+
+    @property
+    def photos(self) -> Generator[Any, None, None]:
+        self.asked.append(self.offset)
+        if self.error:
+            raise ConnectionError("no answer")
+        if self.offset in self.listed:
+            yield object()
+
+
+class ListingEndedEarlyTestCase(TestCase):
+    def check(self, album: FakeAlbum, size: int) -> bool:
+        return _listing_ended_early(cast(PhotoAlbum, album), size)
+
+    def test_nothing_more_when_asked_again(self) -> None:
+        # 3,817 listed of 3,832 counted (#1523)
+        album = FakeAlbum(range(3817), stopped_at=3817)
+        self.assertFalse(self.check(album, 3832))
+        self.assertEqual([3817, 3831], album.asked)
+        self.assertEqual(3817, album.offset)
+
+    def test_page_where_it_stopped_has_assets_now(self) -> None:
+        album = FakeAlbum(range(3832), stopped_at=1500)
+        self.assertTrue(self.check(album, 3832))
+        self.assertEqual([1500], album.asked)
+
+    def test_assets_at_the_end_after_an_empty_stretch(self) -> None:
+        album = FakeAlbum(range(3000, 3832), stopped_at=1500)
+        self.assertTrue(self.check(album, 3832))
+        self.assertEqual([1500, 3831], album.asked)
+
+    def test_failed_request_counts_as_ended_early(self) -> None:
+        self.assertTrue(self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20))
