@@ -250,6 +250,36 @@ class UndecodableXMPFields(TestCase):
         self.assertIsNone(parsed_xml.find(f".//{{{exif_ns}}}GPSAltitude"))
         self.assertIsNone(parsed_xml.find(f".//{{{exif_ns}}}GPSSpeed"))
 
+    def test_characters_that_are_not_valid_in_xml_are_left_out(self) -> None:
+        """A caption or keyword holding a control character must not make the whole
+        sidecar unparseable: XML 1.0 cannot represent it, so it is dropped"""
+        metadata = XMPMetadata(
+            XMPToolkit="icloudpd test",
+            Title="a\x0bb\x00c",
+            Description="\x1f",
+            Orientation=None,
+            Make=None,
+            DigitalSourceType=None,
+            Keywords=["x\x1fy", "keep\tme"],
+            GPSAltitude=None,
+            GPSLatitude=None,
+            GPSLongitude=None,
+            GPSSpeed=None,
+            GPSTimeStamp=None,
+            CreateDate=None,
+            Rating=None,
+        )
+        parsed = ElementTree.fromstring(
+            ElementTree.tostring(generate_xml(metadata), encoding="utf-8", xml_declaration=True)
+        )
+        dc_ns = "http://purl.org/dc/elements/1.1/"
+        rdf_ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        self.assertEqual(parsed.findtext(f".//{{{dc_ns}}}title"), "abc")
+        self.assertIsNone(parsed.find(f".//{{{dc_ns}}}description"))
+        self.assertEqual(
+            [element.text for element in parsed.iter(f"{{{rdf_ns}}}li")], ["xy", "keep\tme"]
+        )
+
     def test_asset_without_location_has_no_gps_elements(self) -> None:
         metadata = build_metadata(self.asset_record())
         parsed = ElementTree.fromstring(

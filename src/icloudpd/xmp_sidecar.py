@@ -232,6 +232,19 @@ def build_metadata(asset_record: dict[str, Any]) -> XMPMetadata:
     )
 
 
+def without_invalid_xml_characters(text: str) -> str:
+    """Drop the characters XML 1.0 cannot represent (most control characters, lone
+    surrogates): written as they are, they make the whole sidecar unparseable"""
+    return "".join(
+        character
+        for character in text
+        if character in "\t\n\r"
+        or "\x20" <= character <= "\ud7ff"
+        or "\ue000" <= character <= "\ufffd"
+        or "\U00010000" <= character <= "\U0010ffff"
+    )
+
+
 def generate_xml(metadata: XMPMetadata) -> ElementTree.Element:
     # Create the root element
     xml_doc = ElementTree.Element(
@@ -286,10 +299,14 @@ def generate_xml(metadata: XMPMetadata) -> ElementTree.Element:
             "xmlns:xmp": "http://ns.adobe.com/xap/1.0/",
         },
     )
-    if metadata.Title:
-        ElementTree.SubElement(description_dc, "dc:title").text = metadata.Title
-    if metadata.Description:
-        ElementTree.SubElement(description_dc, "dc:description").text = metadata.Description
+    title = without_invalid_xml_characters(metadata.Title) if metadata.Title else None
+    if title:
+        ElementTree.SubElement(description_dc, "dc:title").text = title
+    description = (
+        without_invalid_xml_characters(metadata.Description) if metadata.Description else None
+    )
+    if description:
+        ElementTree.SubElement(description_dc, "dc:description").text = description
 
     if metadata.Orientation:
         ElementTree.SubElement(description_tiff, "tiff:Orientation").text = str(
@@ -306,7 +323,7 @@ def generate_xml(metadata: XMPMetadata) -> ElementTree.Element:
         subject = ElementTree.SubElement(description_dc, "dc:subject")
         seq = ElementTree.SubElement(subject, "rdf:Seq")
         for keyword in metadata.Keywords:
-            ElementTree.SubElement(seq, "rdf:li").text = keyword
+            ElementTree.SubElement(seq, "rdf:li").text = without_invalid_xml_characters(keyword)
 
     if metadata.GPSAltitude:
         ElementTree.SubElement(description_exif, "exif:GPSAltitude").text = str(
