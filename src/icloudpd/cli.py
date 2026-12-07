@@ -42,6 +42,35 @@ def map_align_raw_to_enum(align_raw_str: str) -> RawTreatmentPolicy:
     return mapping[align_raw_str]
 
 
+def non_negative_int(value: str) -> int:
+    """argparse type for counts that must not be negative.
+
+    A negative --recent crashes in islice, a negative --watch-with-interval
+    busy-loops without waiting, and a negative --keep-icloud-recent-days
+    deletes like 0; reject them before signing in instead.
+    """
+    result = int(value)
+    if result < 0:
+        raise argparse.ArgumentTypeError(f"{value} is negative")
+    return result
+
+
+def positive_int(value: str) -> int:
+    """argparse type for intervals that must be at least 1."""
+    result = int(value)
+    if result < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not positive")
+    return result
+
+
+def port_number(value: str) -> int:
+    """argparse type for TCP port numbers."""
+    result = int(value)
+    if not 1 <= result <= 65535:
+        raise argparse.ArgumentTypeError(f"{value} is not a valid port number (1-65535)")
+    return result
+
+
 def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     cloned = copy.deepcopy(parser)
     cloned.add_argument(
@@ -84,14 +113,14 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
     cloned.add_argument(
         "--recent",
         help="Number of recent photos to download (default: download all photos)",
-        type=int,
+        type=non_negative_int,
         default=None,
     )
     cloned.add_argument(
         "--until-found",
         help="Download the most recently added photos until we find X number of "
         "previously downloaded consecutive photos (default: download all photos)",
-        type=int,
+        type=non_negative_int,
         default=None,
     )
     cloned.add_argument(
@@ -219,7 +248,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
     cloned.add_argument(
         "--smtp-port",
         help="SMTP server port. Default: %(default)i",
-        type=int,
+        type=port_number,
         default=587,
     )
     cloned.add_argument(
@@ -262,7 +291,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         "--keep-icloud-recent-days",
         help="Keep photos newer than this many days in iCloud. Delete the rest. "
         + "If set to 0, all photos will be deleted from iCloud.",
-        type=int,
+        type=non_negative_int,
         default=None,
     )
     cloned.add_argument(
@@ -333,7 +362,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         "--delete-list-max",
         help="Refuse to run if --delete-list has more entries than this. Default: %(default)i",
         default=50,
-        type=int,
+        type=non_negative_int,
     )
     cloned.add_argument(
         "--exclude-filename",
@@ -438,7 +467,7 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
     cloned.add_argument(
         "--watch-with-interval",
         help="Run downloading in an infinite cycle, waiting the specified seconds between runs",
-        type=int,
+        type=positive_int,
         default=None,
     )
     cloned.add_argument(

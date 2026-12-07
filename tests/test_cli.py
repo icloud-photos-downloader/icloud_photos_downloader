@@ -702,3 +702,26 @@ class CliTestCase(TestCase):
         ):
             runpy.run_path(starter_path, run_name="__main__")
         self.assertEqual(context.exception.code, 2, "exit code")
+
+    def test_negative_numeric_options_are_rejected(self) -> None:
+        # A negative --recent used to crash in islice, a negative
+        # --watch-with-interval busy-looped without waiting, and a negative
+        # --keep-icloud-recent-days deleted like 0.
+        for option, value in [
+            ("--recent", "-1"),
+            ("--until-found", "-1"),
+            ("--keep-icloud-recent-days", "-1"),
+            ("--delete-list-max", "-1"),
+            ("--watch-with-interval", "-5"),
+            ("--watch-with-interval", "0"),
+            ("--smtp-port", "0"),
+            ("--smtp-port", "65536"),
+        ]:
+            with self.subTest(option=option, value=value), pytest.raises(ArgumentError):
+                _ = parse(["-d", "abc", "--username", "u1", option, value])
+        # Zero stays valid where it already had a meaning.
+        _, user_configs = parse(
+            ["-d", "abc", "--username", "u1", "--recent", "0", "--keep-icloud-recent-days", "0"]
+        )
+        self.assertEqual(user_configs[0].recent, 0)
+        self.assertEqual(user_configs[0].keep_icloud_recent_days, 0)
