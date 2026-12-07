@@ -17,6 +17,8 @@
 - feat: `--mfa-no-auto-push` skips the automatic sign-in prompt that the console 2FA flow sends to trusted Apple devices before asking for the code, so a code sent by SMS does not also pop up on a device [#1384](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1384)
 - fix: `--help` described `--skip-live-photos` as not downloading Live Photos at all; it skips only their video part, as the reference docs say [#1298](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1298)
 
+- fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only
