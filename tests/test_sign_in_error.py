@@ -1,3 +1,4 @@
+import base64
 import inspect
 import json
 import os
@@ -77,12 +78,34 @@ class AppleSignInErrorTestCase(TestCase):
         )
 
 
+REFUSAL_BODY = json.dumps(
+    {"iteration": 0, "serviceErrors": [{"code": "-900007", "suppressDismissal": False}]}
+)
+
+
+def answer(status_code: int, text: str) -> mock.Mock:
+    response = mock.Mock(status_code=status_code, ok=status_code < 400, text=text)
+    response.json.side_effect = lambda: json.loads(text)
+    return response
+
+
 class SrpInitRefusedTestCase(TestCase):
     """Apple refusing signin/init is a failed sign-in with its message, not KeyError 'salt' (#1499)"""
 
-    def init(self, status_code: int, text: str) -> PyiCloudFailedLoginException:
-        response = mock.Mock(status_code=status_code, ok=status_code < 400, text=text)
-        response.json.side_effect = lambda: json.loads(text)
+    def service(self, *responses: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            apple_id="jdoe@gmail.com",
+            AUTH_ENDPOINT="https://idmsa.apple.com/appleauth/auth",
+            AUTH_ROOT_ENDPOINT="https://idmsa.apple.com",
+            response_observer=None,
+            use_rules=lambda rules: nullcontext(rules),
+            _get_auth_headers=mock.Mock(side_effect=lambda overrides=None: dict(overrides or {})),
+            session=mock.Mock(**{"post.side_effect": list(responses)}),
+            session_data={},
+        )
+
+    def init(self, status_code: int, text: str, posts: int = 1) -> PyiCloudFailedLoginException:
+        response = answer(status_code, text)
         service = SimpleNamespace(
             apple_id="jdoe@gmail.com",
             AUTH_ENDPOINT="https://idmsa.apple.com/appleauth/auth",
@@ -94,7 +117,7 @@ class SrpInitRefusedTestCase(TestCase):
         )
         with self.assertRaises(PyiCloudFailedLoginException) as context:
             PyiCloudService._authenticate_srp(service, "password1")  # type: ignore[arg-type]
-        service.session.post.assert_called_once()
+        self.assertEqual(posts, service.session.post.call_count)
         return context.exception
 
     def test_refused_with_400(self) -> None:
@@ -105,13 +128,55 @@ class SrpInitRefusedTestCase(TestCase):
                 ]
             }
         )
-        error = self.init(400, body)
+        # refused twice: the second attempt gets the same answer
+        error = self.init(400, body, posts=2)
 
         self.assertEqual(
             apple_sign_in_error(error),
             'Failed to initiate srp authentication. Apple says: "Your request could not be '
             'completed." (-900007)',
         )
+
+    def test_second_init_after_a_refusal_goes_on(self) -> None:
+        """Apple refuses the first signin/init for some accounts and accepts the next one; the
+        browser sends it again with a new key and the scnt from the refusal (#1499)"""
+        refusal = answer(400, REFUSAL_BODY)
+        accepted = answer(
+            200,
+            json.dumps(
+                {
+                    "iteration": 1000,
+                    "salt": base64.b64encode(b"salt").decode(),
+                    "protocol": "s2k",
+                    "b": base64.b64encode(b"\x02" * 256).decode(),
+                    "c": "c",
+                }
+            ),
+        )
+        wrong_password = answer(401, WRONG_PASSWORD_BODY)
+        service = self.service(refusal, accepted, wrong_password)
+
+        with self.assertRaises(PyiCloudFailedLoginException) as context:
+            PyiCloudService._authenticate_srp(service, "password1")  # type: ignore[arg-type]
+
+        # the sign-in went on to signin/complete, where the password was checked
+        self.assertIn("(-20101)", apple_sign_in_error(context.exception))
+        urls = [call.args[0] for call in service.session.post.call_args_list]
+        self.assertEqual(
+            ["signin/init", "signin/init", "signin/complete"],
+            [url.split("/appleauth/auth/")[1].split("?")[0] for url in urls],
+        )
+        first, second = (
+            json.loads(call.kwargs["data"])["a"] for call in service.session.post.call_args_list[:2]
+        )
+        self.assertNotEqual(first, second)
+        # headers are built again, so the scnt from the refusal is sent
+        self.assertGreaterEqual(service._get_auth_headers.call_count, 2)
+
+    def test_other_refusals_are_not_sent_again(self) -> None:
+        for status_code, text in [(400, WRONG_PASSWORD_BODY), (503, REFUSAL_BODY), (400, "oops")]:
+            with self.subTest(status_code=status_code, text=text):
+                self.init(status_code, text, posts=1)
 
     def test_refused_with_401(self) -> None:
         error = self.init(401, WRONG_PASSWORD_BODY)
