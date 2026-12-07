@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from icloudpd.base import lp_filename_concatinator as mock_lp_filename_generator
+from icloudpd.paths import clean_filename
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.item_type import AssetItemType
 from pyicloud_ipd.utils import disambiguate_filenames
@@ -377,3 +378,20 @@ class PathsTestCase(TestCase):
                 AssetVersionSize.ALTERNATIVE: "IMG_1234_QVpTNGN-alternative.JPG",
             },
         )
+
+
+class CleanFilenameTestCase(TestCase):
+    def test_windows_reserved_names(self) -> None:
+        self.assertEqual(clean_filename("CON.jpg"), "CON_.jpg")
+        self.assertEqual(clean_filename("nul"), "nul_")
+        self.assertEqual(clean_filename("aux.png"), "aux_.png")
+        self.assertEqual(clean_filename("COM1.mov"), "COM1_.mov")
+        self.assertEqual(clean_filename("lpt9"), "lpt9_")
+        # Only the exact reserved stem is changed
+        self.assertEqual(clean_filename("CONSOLE.jpg"), "CONSOLE.jpg")
+        self.assertEqual(clean_filename("IMG_0001.jpg"), "IMG_0001.jpg")
+
+    def test_trailing_dots_and_spaces(self) -> None:
+        self.assertEqual(clean_filename("photo. "), "photo")
+        self.assertEqual(clean_filename("photo..."), "photo")
+        self.assertEqual(clean_filename("photo.jpg "), "photo.jpg")
