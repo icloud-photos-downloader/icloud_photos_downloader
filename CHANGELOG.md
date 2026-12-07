@@ -17,6 +17,7 @@
 - feat: `--mfa-no-auto-push` skips the automatic sign-in prompt that the console 2FA flow sends to trusted Apple devices before asking for the code, so a code sent by SMS does not also pop up on a device [#1384](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1384)
 - fix: `--help` described `--skip-live-photos` as not downloading Live Photos at all; it skips only their video part, as the reference docs say [#1298](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1298)
 - fix: a `.part` file that already holds the whole file (the run was killed after the last byte arrived but before it was renamed) is now saved as the downloaded file instead of resuming past its end, which iCloud answers 416 on every run so the file was never saved; a `.part` file longer than the file itself is discarded with a warning and downloaded again
+- fix: sign-in failed with "Failed to initiate srp authentication" and `-900007` for accounts where Apple refuses the first attempt; icloudpd now sends it once more with a new key, as the browser does [#1499](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1499)
 
 ## 1.35.0 (2026-11-27)
 
