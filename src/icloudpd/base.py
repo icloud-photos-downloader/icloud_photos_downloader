@@ -1438,12 +1438,15 @@ def _asset_names(asset: PhotoAsset) -> set[str]:
     """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
     (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
     plain = asset.filename
-    # The plain name on disk has Windows reserved-name cleaning applied
+    id7 = apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
+    # On Windows the name on disk has reserved-name cleaning applied, but a
+    # --delete-list line may carry the raw iCloud name (CON.HEIC), so match
+    # both; off Windows the cleaned names equal the raw ones
     return {
+        plain.upper(),
         clean_windows_filename(plain).upper(),
-        clean_windows_filename(
-            apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
-        ).upper(),
+        id7.upper(),
+        clean_windows_filename(id7).upper(),
     }
 
 
