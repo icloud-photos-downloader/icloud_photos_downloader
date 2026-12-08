@@ -16,7 +16,7 @@ from tzlocal import get_localzone
 from foundation import bytes_decode, wrap_param_in_exception
 from foundation.core import compose, identity
 from foundation.core.optional import fromMaybe
-from icloudpd.paths import clean_filename
+from icloudpd.paths import clean_filename, clean_windows_filename
 from pyicloud_ipd.asset_version import (
     ITEM_TYPE_EXTENSIONS,
     AssetVersion,
@@ -1247,13 +1247,15 @@ class PhotoAsset:
         filename_override: str | None = None,
     ) -> str:
         """Calculate filename for a specific asset version."""
-        return calculate_version_filename(
-            self.filename,
-            version,
-            version_size,
-            lp_filename_generator,
-            self.item_type,
-            filename_override,
+        return clean_windows_filename(
+            calculate_version_filename(
+                self.filename,
+                version,
+                version_size,
+                lp_filename_generator,
+                self.item_type,
+                filename_override,
+            )
         )
 
     @property

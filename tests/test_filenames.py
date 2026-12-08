@@ -1,10 +1,12 @@
 from typing import Any, Callable, Dict
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from icloudpd.base import lp_filename_concatinator as mock_lp_filename_generator
-from icloudpd.paths import clean_filename
+from icloudpd.filename_policies import build_filename_with_policies
+from icloudpd.paths import clean_windows_filename, remove_unicode_chars
 from pyicloud_ipd.asset_version import AssetVersion
+from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.item_type import AssetItemType
 from pyicloud_ipd.utils import disambiguate_filenames
 from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize, VersionSize
@@ -380,18 +382,66 @@ class PathsTestCase(TestCase):
         )
 
 
-class CleanFilenameTestCase(TestCase):
+class CleanWindowsFilenameTestCase(TestCase):
     def test_windows_reserved_names(self) -> None:
-        self.assertEqual(clean_filename("CON.jpg"), "CON_.jpg")
-        self.assertEqual(clean_filename("nul"), "nul_")
-        self.assertEqual(clean_filename("aux.png"), "aux_.png")
-        self.assertEqual(clean_filename("COM1.mov"), "COM1_.mov")
-        self.assertEqual(clean_filename("lpt9"), "lpt9_")
+        self.assertEqual(clean_windows_filename("CON.jpg", is_windows=True), "CON_.jpg")
+        self.assertEqual(clean_windows_filename("nul", is_windows=True), "nul_")
+        self.assertEqual(clean_windows_filename("aux.png", is_windows=True), "aux_.png")
+        self.assertEqual(clean_windows_filename("COM1.mov", is_windows=True), "COM1_.mov")
+        self.assertEqual(clean_windows_filename("lpt9", is_windows=True), "lpt9_")
         # Only the exact reserved stem is changed
-        self.assertEqual(clean_filename("CONSOLE.jpg"), "CONSOLE.jpg")
-        self.assertEqual(clean_filename("IMG_0001.jpg"), "IMG_0001.jpg")
+        self.assertEqual(clean_windows_filename("CONSOLE.jpg", is_windows=True), "CONSOLE.jpg")
+        self.assertEqual(clean_windows_filename("IMG_0001.jpg", is_windows=True), "IMG_0001.jpg")
 
     def test_trailing_dots_and_spaces(self) -> None:
-        self.assertEqual(clean_filename("photo. "), "photo")
-        self.assertEqual(clean_filename("photo..."), "photo")
-        self.assertEqual(clean_filename("photo.jpg "), "photo.jpg")
+        self.assertEqual(clean_windows_filename("photo. ", is_windows=True), "photo")
+        self.assertEqual(clean_windows_filename("photo...", is_windows=True), "photo")
+        self.assertEqual(clean_windows_filename("photo.jpg ", is_windows=True), "photo.jpg")
+
+    def test_other_platforms_keep_working_names(self) -> None:
+        # Existing files on Linux, macOS or a NAS must keep matching, so
+        # nothing is renamed (and re-downloaded, or pruned as an orphan)
+        self.assertEqual(clean_windows_filename("CON.jpg", is_windows=False), "CON.jpg")
+        self.assertEqual(clean_windows_filename("aux.png", is_windows=False), "aux.png")
+        self.assertEqual(clean_windows_filename("photo.", is_windows=False), "photo.")
+
+    def test_trailing_dot_collision_on_windows(self) -> None:
+        # Stripping the trailing dot makes these the same final name on
+        # Windows; they stay distinct where the dot already works
+        self.assertEqual(
+            clean_windows_filename("photo.", is_windows=True),
+            clean_windows_filename("photo", is_windows=True),
+        )
+        self.assertNotEqual(
+            clean_windows_filename("photo.", is_windows=False),
+            clean_windows_filename("photo", is_windows=False),
+        )
+
+
+class BuildFilenameWithPoliciesWindowsTestCase(TestCase):
+    def _build(self, raw_filename: str, policy: FileMatchPolicy, cleaner: Any) -> str:
+        photo = Mock()
+        photo.id = "AZS4c@"  # base64 starts with QVpTNGN
+        photo.item_type_extension = "jpg"
+        photo.calculate_filename.return_value = raw_filename
+        with patch("icloudpd.paths.sys.platform", "win32"):
+            return build_filename_with_policies(policy, cleaner, photo)
+
+    def test_unicode_cleaner_can_leave_reserved_name(self) -> None:
+        # The unicode cleaner runs first, so CON\u00e9.jpg reaches the
+        # Windows cleaning as CON.jpg and still gets its underscore
+        self.assertEqual(
+            self._build(
+                "CON\u00e9.jpg",
+                FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                remove_unicode_chars,
+            ),
+            "CON_.jpg",
+        )
+
+    def test_name_id7_suffix_already_usable(self) -> None:
+        # The id suffix makes the stem non-reserved, so no extra underscore
+        self.assertEqual(
+            self._build("CON.jpg", FileMatchPolicy.NAME_ID7, lambda name: name),
+            "CON_QVpTNGN.jpg",
+        )

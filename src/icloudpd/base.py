@@ -58,7 +58,7 @@ from icloudpd.filename_policies import build_filename_with_policies, create_file
 from icloudpd.log_level import LogLevel
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
-from icloudpd.paths import local_download_path, remove_unicode_chars
+from icloudpd.paths import clean_windows_filename, local_download_path, remove_unicode_chars
 from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
@@ -1431,9 +1431,13 @@ def _asset_names(asset: PhotoAsset) -> set[str]:
     """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
     (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
     plain = asset.filename
+    # The names on disk have Windows cleaning applied to the final name,
+    # after the file-match policy, as in build_filename_with_policies
     return {
-        plain.upper(),
-        apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain).upper(),
+        clean_windows_filename(plain).upper(),
+        clean_windows_filename(
+            apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
+        ).upper(),
     }
 
 
@@ -1474,6 +1478,26 @@ def _rank_date(
     if cache is not None:
         cache[rank] = date
     return date
+
+
+def _listing_ended_early(album: PhotoAlbum, size: int) -> bool:
+    """Whether a listing that stopped short of the count iCloud gave really ended early.
+
+    The listing stops at the first page without assets. iCloud's count can include assets
+    that the listing never returns (#1523), so a short listing only ended early when iCloud
+    still returns an asset at the position where it stopped, or at the last position the
+    count expects (#1390). `size` is the count minus the assets deleted during the listing.
+    Anything that fails counts as ended early."""
+    try:
+        for rank in (album.offset, size - 1):
+            page = copy.copy(album)
+            page.offset = rank
+            page.page_size = 1
+            if next(page.photos, None) is not None:
+                return True
+    except Exception:
+        return True
+    return False
 
 
 def _first_rank_at_or_before(
@@ -1957,6 +1981,8 @@ def core_single_run(
                             0 if photos_count is None else photos_count
                         )
                         photos_counter = 0
+                        # deletes during the listing move the later assets one position up
+                        deleted_in_album = 0
 
                         now = datetime.datetime.now(get_localzone())
                         # photos_iterator = iter(photos_enumerator)
@@ -2127,6 +2153,7 @@ def core_single_run(
                                     # a dry run deletes nothing, so the next page still starts after this asset
                                     if deleted and not user_config.dry_run:
                                         photo_album.increment_offset(-1)
+                                        deleted_in_album += 1
 
                                 photos_counter += 1
                                 status_exchange.get_progress().photos_counter = photos_counter
@@ -2157,7 +2184,11 @@ def core_single_run(
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
                             )
-                        elif listed_everything and photos_counter < album_size:
+                        elif (
+                            listed_everything
+                            and photos_counter < album_size
+                            and _listing_ended_early(photo_album, album_size - deleted_in_album)
+                        ):
                             auto_delete_complete = False
                             prune_complete = False
                             listing_incomplete = True
@@ -2170,6 +2201,34 @@ def core_single_run(
                             logger.error(message)
                             status_exchange.get_progress().photos_last_message = message
                         else:
+                            if listed_everything and photos_counter < album_size:
+                                # asking again returned nothing more: iCloud counts assets
+                                # that it doesn't list, so this is not an early end (#1523)
+                                auto_delete_complete = False
+                                prune_complete = False
+                                where = (
+                                    f"album {photo_album}" if str(photo_album) else "the library"
+                                )
+                                skipped = [
+                                    option
+                                    for option, used in (
+                                        ("--auto-delete", user_config.auto_delete),
+                                        ("--prune-orphans", user_config.prune_orphans),
+                                    )
+                                    if used
+                                ]
+                                logger.warning(
+                                    "iCloud counts %d items in %s but listed %d. Asking again where "
+                                    "the listing ended and at the last counted position returned "
+                                    "nothing more, so the run goes on as complete, but the counts "
+                                    "still don't match%s",
+                                    album_size,
+                                    where,
+                                    photos_counter,
+                                    f"; {' and '.join(skipped)} skipped for this run"
+                                    if skipped
+                                    else "",
+                                )
                             if user_config.skip_photos or user_config.skip_videos:
                                 photo_video_phrase = (
                                     "photos" if user_config.skip_videos else "videos"
