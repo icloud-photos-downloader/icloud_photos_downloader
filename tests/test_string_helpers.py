@@ -98,3 +98,8 @@ class ParseTimestampeOrTimeDeltaTestCase(TestCase):
     def test_delta_invalid(self) -> None:
         assert parse_timestamp_or_timedelta("-1d") is None
         assert parse_timestamp_or_timedelta("") is None
+        # Trailing garbage used to be silently ignored: "20days" and
+        # "20dfoo" were both read as 20 days.
+        assert parse_timestamp_or_timedelta("20days") is None
+        assert parse_timestamp_or_timedelta("20dfoo") is None
+        assert parse_timestamp_or_timedelta("20dd") is None

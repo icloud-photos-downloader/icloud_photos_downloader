@@ -19,6 +19,8 @@
 - fix: sign-in failed with "Failed to initiate srp authentication" and `-900007` for accounts where Apple refuses the first attempt; icloudpd now sends it once more with a new key, as the browser does [#1499](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1499)
 - fix: a complete listing was reported as "iCloud listed only X of Y items" with exit code 1 when iCloud's count includes items it doesn't list; icloudpd now asks iCloud again where the listing stopped and at the last counted position, and only reports an error when more items come back [#1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)
 
+- fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only
