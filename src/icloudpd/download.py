@@ -186,6 +186,31 @@ def download_media(
         try:
             append_mode = os.path.exists(temp_download_path)
             current_size = os.path.getsize(temp_download_path) if append_mode else 0
+            if version.size and current_size == version.size:
+                # Killed after the last byte arrived but before the rename. Resuming
+                # would ask for the bytes past the end of the file, which iCloud
+                # answers 416, so the file would never be saved
+                if dry_run:
+                    logger.info("[DRY RUN] Would download %s", download_path)
+                    return True
+                os.rename(temp_download_path, download_path)
+                update_mtime(photo.created, download_path)
+                return True
+            if version.size and current_size > version.size:
+                # Longer than the file itself, so not a prefix of it and not resumable
+                # either (416 on every run); discard it and download from the start
+                logger.warning(
+                    "Partial file %s is longer than %s (%d instead of %d bytes); "
+                    "discarding it and downloading again",
+                    temp_download_path,
+                    download_path,
+                    current_size,
+                    version.size,
+                )
+                if not dry_run:
+                    os.remove(temp_download_path)
+                append_mode = False
+                current_size = 0
             if append_mode:
                 logger.debug(f"Resuming downloading of {download_path} from {current_size}")
 
