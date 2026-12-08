@@ -68,11 +68,12 @@ class PartialDownloadTestCase(TestCase):
         responses: List[Response | Exception],
         temp_suffix: str = ".part",
         icloud_size: int = len(CONTENT),
+        dry_run: bool = False,
     ) -> bool:
         self.photo.download.side_effect = responses
         return download_media(
             self.logger,
-            False,
+            dry_run,
             mock.MagicMock(),
             self.photo,
             self.download_path,
@@ -315,6 +316,53 @@ class PartialDownloadTestCase(TestCase):
         self.assertTrue(self.download([self.whole_file_response(False)], icloud_size=0))
         with open(self.download_path, "rb") as file:
             self.assertEqual(CONTENT, file.read())
+
+    def leave_part_file(self, data: bytes) -> str:
+        """A .part file left behind by an earlier run, as an interrupted download leaves it"""
+        checksum32 = base64.b32encode(base64.b64decode(CHECKSUM)).decode()
+        part_path = os.path.join(self.directory, checksum32 + ".part")
+        with open(part_path, "wb") as file:
+            file.write(data)
+        return part_path
+
+    def test_complete_part_file_is_saved_without_downloading_again(self) -> None:
+        """Killed after the last byte arrived but before the rename: resuming would ask
+        for bytes=100- of a 100-byte file, which iCloud answers 416 on every run"""
+        self.leave_part_file(CONTENT)
+        self.assertTrue(self.download([]))
+        with open(self.download_path, "rb") as file:
+            self.assertEqual(CONTENT, file.read())
+        self.assertEqual([], self.starts())
+        self.assertEqual([], self.part_files())
+
+    def test_oversized_part_file_is_discarded_and_downloaded_again(self) -> None:
+        """A .part file longer than the file itself can never be resumed (416 on every
+        run); it is not a prefix of the file, so the download starts over"""
+        self.leave_part_file(CONTENT + b"x" * 10)
+        with self.assertLogs(self.logger, level="WARNING") as logs:
+            self.assertTrue(self.download([partial_response(0, 100)]))
+        self.assertIn("longer than", logs.output[0])
+        with open(self.download_path, "rb") as file:
+            self.assertEqual(CONTENT, file.read())
+        self.assertEqual([0], self.starts())
+        self.assertEqual([], self.part_files())
+
+    def test_complete_part_file_is_left_alone_in_a_dry_run(self) -> None:
+        part_path = self.leave_part_file(CONTENT)
+        self.assertTrue(self.download([], dry_run=True))
+        self.assertFalse(os.path.exists(self.download_path))
+        with open(part_path, "rb") as file:
+            self.assertEqual(CONTENT, file.read())
+        self.assertEqual([], self.starts())
+
+    def test_oversized_part_file_is_left_alone_in_a_dry_run(self) -> None:
+        part_path = self.leave_part_file(CONTENT + b"x" * 10)
+        with self.assertLogs(self.logger, level="WARNING"):
+            self.assertTrue(self.download([partial_response(0, 100)], dry_run=True))
+        self.assertFalse(os.path.exists(self.download_path))
+        with open(part_path, "rb") as file:
+            self.assertEqual(CONTENT + b"x" * 10, file.read())
+        self.assertEqual([0], self.starts())
 
     def test_wrong_size_file_that_cannot_be_removed(self) -> None:
         with (

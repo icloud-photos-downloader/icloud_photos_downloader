@@ -17,6 +17,13 @@
 - feat: `--mfa-no-auto-push` skips the automatic sign-in prompt that the console 2FA flow sends to trusted Apple devices before asking for the code, so a code sent by SMS does not also pop up on a device [#1384](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1384)
 - fix: `--help` described `--skip-live-photos` as not downloading Live Photos at all; it skips only their video part, as the reference docs say [#1298](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1298)
 - fix: XMP sidecars drop characters that XML cannot represent (such as control characters in a caption or keyword) instead of writing a sidecar that no XML parser can read
+- fix: a `.part` file that already holds the whole file (the run was killed after the last byte arrived but before it was renamed) is now saved as the downloaded file instead of resuming past its end, which iCloud answers 416 on every run so the file was never saved; a `.part` file longer than the file itself is discarded with a warning and downloaded again
+- fix: sign-in failed with "Failed to initiate srp authentication" and `-900007` for accounts where Apple refuses the first attempt; icloudpd now sends it once more with a new key, as the browser does [#1499](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1499)
+- fix: a complete listing was reported as "iCloud listed only X of Y items" with exit code 1 when iCloud's count includes items it doesn't list; icloudpd now asks iCloud again where the listing stopped and at the last counted position, and only reports an error when more items come back [#1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)
+
+- fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
+
+- fix: negative values for `--recent`, `--until-found`, `--keep-icloud-recent-days`, `--delete-list-max` and `--watch-with-interval`, and out-of-range `--smtp-port` values (including `0`, which used to fall back to smtplib's default port) are now rejected before signing in (a negative `--recent` crashed, a negative watch interval busy-looped without waiting, and a negative keep-days value deleted like 0); `--watch-with-interval 0` still means no watch mode, and the wait between watch runs is now the full interval (an interval of 1 used to wait nothing)
 
 ## 1.35.0 (2026-11-27)
 

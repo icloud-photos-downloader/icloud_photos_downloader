@@ -255,3 +255,32 @@ class WebuiApiWithoutServerTestCase(FreshActivityLogTestCase):
                     run_with_configs(global_config, user_configs)
                 messages = [c.args[0] for c in logger.warning.call_args_list]
                 self.assertEqual(any("--webui-api has no effect" in m for m in messages), warned)
+
+
+class WatchIntervalTestCase(FreshActivityLogTestCase):
+    def test_watch_waits_the_full_interval(self) -> None:
+        # range(1, interval) waited interval - 1 seconds, so an interval
+        # of 1 ran back to back with no wait at all.
+        for interval in (1, 3):
+            with self.subTest(interval=interval):
+                global_config, user_configs = parse(
+                    [
+                        "--watch-with-interval",
+                        str(interval),
+                        "--no-progress-bar",
+                        "-d",
+                        "/x",
+                        "-u",
+                        "a@b.c",
+                    ]
+                )
+                with (
+                    mock.patch("icloudpd.base.create_logger"),
+                    mock.patch(
+                        "icloudpd.base._run_pass", side_effect=[1, KeyboardInterrupt]
+                    ),
+                    mock.patch("icloudpd.base.time.sleep") as sleep,
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    run_with_configs(global_config, user_configs)
+                self.assertEqual(sleep.call_count, interval)

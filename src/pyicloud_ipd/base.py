@@ -67,6 +67,19 @@ class TrustedPhoneContextProvider(NamedTuple):
     oauth_session: AuthenticatedSession
 
 
+def _init_refused_once(response: Response) -> bool:
+    """Whether Apple refused signin/init with the answer that a second attempt gets past (#1499)"""
+    if response.status_code != 400:
+        return False
+    try:
+        errors = response.json().get("serviceErrors")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(errors, list) and any(
+        isinstance(error, dict) and error.get("code") == "-900007" for error in errors
+    )
+
+
 class PyiCloudService:
     """
     A base authentication class for the iCloud service. Handles the
@@ -411,15 +424,6 @@ class PyiCloudService:
         srp_password = SrpPassword(password)
         srp.rfc5054_enable()
         srp.no_username_in_x()
-        usr = srp.User(self.apple_id, srp_password, hash_alg=srp.SHA256, ng_type=srp.NG_2048)
-        uname, A = usr.start_authentication()
-        data = {
-            "a": base64.b64encode(A).decode(),
-            "accountName": uname,
-            "protocols": ["s2k", "s2k_fo"],
-        }
-
-        headers = self._get_auth_headers(origin_referer_headers(self.AUTH_ROOT_ENDPOINT))
         try:
             if self.response_observer:
                 rules = list(
@@ -435,10 +439,26 @@ class PyiCloudService:
             else:
                 rules = []
 
-            with self.use_rules(rules):
-                response = self.session.post(
-                    f"{self.AUTH_ENDPOINT}/signin/init", data=json.dumps(data), headers=headers
+            # Apple can refuse the first signin/init for an account with 400 and -900007, and
+            # accept one sent straight after with a new key and the scnt from the refusal; the
+            # browser does the same (#1499)
+            for attempt in range(2):
+                usr = srp.User(
+                    self.apple_id, srp_password, hash_alg=srp.SHA256, ng_type=srp.NG_2048
                 )
+                uname, A = usr.start_authentication()
+                data = {
+                    "a": base64.b64encode(A).decode(),
+                    "accountName": uname,
+                    "protocols": ["s2k", "s2k_fo"],
+                }
+                headers = self._get_auth_headers(origin_referer_headers(self.AUTH_ROOT_ENDPOINT))
+                with self.use_rules(rules):
+                    response = self.session.post(
+                        f"{self.AUTH_ENDPOINT}/signin/init", data=json.dumps(data), headers=headers
+                    )
+                if attempt > 0 or not _init_refused_once(response):
+                    break
             # Apple also refuses with other codes (400 and -900007, #1499), with a body without salt
             if not response.ok:
                 raise PyiCloudAPIResponseException(response.text, str(response.status_code))
