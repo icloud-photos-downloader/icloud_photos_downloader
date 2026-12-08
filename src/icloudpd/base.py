@@ -396,7 +396,7 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
             # Clear current user during wait period to avoid misleading UI
             shared_status_exchange.clear_current_user()
             logger.info(f"Waiting for {watch_interval} sec...")
-            interval: Sequence[int] = range(1, watch_interval)
+            interval: Sequence[int] = range(watch_interval)
             iterable: Sequence[int] = (
                 interval
                 if skip_bar

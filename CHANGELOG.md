@@ -22,6 +22,8 @@
 
 - fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
 
+- fix: negative values for `--recent`, `--until-found`, `--keep-icloud-recent-days`, `--delete-list-max` and `--watch-with-interval`, and out-of-range `--smtp-port` values (including `0`, which used to fall back to smtplib's default port) are now rejected before signing in (a negative `--recent` crashed, a negative watch interval busy-looped without waiting, and a negative keep-days value deleted like 0); `--watch-with-interval 0` still means no watch mode, and the wait between watch runs is now the full interval (an interval of 1 used to wait nothing)
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only
