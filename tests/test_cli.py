@@ -713,15 +713,33 @@ class CliTestCase(TestCase):
             ("--keep-icloud-recent-days", "-1"),
             ("--delete-list-max", "-1"),
             ("--watch-with-interval", "-5"),
-            ("--watch-with-interval", "0"),
             ("--smtp-port", "0"),
             ("--smtp-port", "65536"),
         ]:
             with self.subTest(option=option, value=value), pytest.raises(ArgumentError):
                 _ = parse(["-d", "abc", "--username", "u1", option, value])
-        # Zero stays valid where it already had a meaning.
-        _, user_configs = parse(
-            ["-d", "abc", "--username", "u1", "--recent", "0", "--keep-icloud-recent-days", "0"]
+        # Zero stays valid where it already had a meaning (--watch-with-interval
+        # 0 means no watch mode).
+        global_config, user_configs = parse(
+            [
+                "--watch-with-interval",
+                "0",
+                "-d",
+                "abc",
+                "--username",
+                "u1",
+                "--recent",
+                "0",
+                "--until-found",
+                "0",
+                "--keep-icloud-recent-days",
+                "0",
+                "--delete-list-max",
+                "0",
+            ]
         )
+        self.assertEqual(global_config.watch_with_interval, 0)
         self.assertEqual(user_configs[0].recent, 0)
+        self.assertEqual(user_configs[0].until_found, 0)
         self.assertEqual(user_configs[0].keep_icloud_recent_days, 0)
+        self.assertEqual(user_configs[0].delete_list_max, 0)

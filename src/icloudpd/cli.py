@@ -55,14 +55,6 @@ def non_negative_int(value: str) -> int:
     return result
 
 
-def positive_int(value: str) -> int:
-    """argparse type for intervals that must be at least 1."""
-    result = int(value)
-    if result < 1:
-        raise argparse.ArgumentTypeError(f"{value} is not positive")
-    return result
-
-
 def port_number(value: str) -> int:
     """argparse type for TCP port numbers."""
     result = int(value)
@@ -467,7 +459,7 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
     cloned.add_argument(
         "--watch-with-interval",
         help="Run downloading in an infinite cycle, waiting the specified seconds between runs",
-        type=positive_int,
+        type=non_negative_int,
         default=None,
     )
     cloned.add_argument(
