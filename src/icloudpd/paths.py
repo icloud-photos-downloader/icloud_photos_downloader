@@ -33,27 +33,23 @@ WINDOWS_RESERVED_NAMES = frozenset(
 def clean_windows_filename(filename: str, *, is_windows: bool | None = None) -> str:
     """Make a final filename usable on Windows, leaving other platforms alone.
 
-    Reserved device names get a trailing underscore, and trailing dots and
-    spaces (which Windows silently strips, so the file on disk would not
-    match the name icloudpd looks for on the next run) are removed. This
-    must run on the final name, after the unicode cleaner and the
-    file-match policy: removing unicode can leave a reserved name behind
-    (CON\u00e9.jpg becomes CON.jpg), while a name-id7 suffix already makes
-    a reserved stem usable (CON_QVpTNGN.jpg) and must not gain another
-    underscore. On other platforms names that already work, such as an
-    existing CON.jpg or photo., keep their name.
+    A reserved device name stem gets a trailing underscore. This must run
+    on the name that is actually saved, after the version and live-photo
+    suffixes are added: CON-medium.JPG and CON_HEVC.MOV are already valid
+    on Windows and must not change, while a stem that is itself reserved
+    (CON.HEIC, or CON.jpg left behind by the unicode cleaner) still gets
+    its underscore. A name-id7 suffix likewise already makes a reserved
+    stem usable (CON_QVpTNGN.jpg). On other platforms names that already
+    work, such as an existing CON.jpg, keep their name.
     """
     if is_windows is None:
         is_windows = sys.platform == "win32"
     if not is_windows:
         return filename
-    result = filename.rstrip(". ")
-    stem, dot, rest = result.partition(".")
-    if stem.rstrip(". ").upper() in WINDOWS_RESERVED_NAMES:
-        result = f"{stem.rstrip('. ')}_"
-        if dot:
-            result = f"{result}.{rest}"
-    return result or "_"
+    stem, dot, rest = filename.partition(".")
+    if stem.upper() in WINDOWS_RESERVED_NAMES:
+        return f"{stem}_" + (f".{rest}" if dot else "")
+    return filename
 
 
 def local_download_path(filename: str, download_dir: str) -> str:

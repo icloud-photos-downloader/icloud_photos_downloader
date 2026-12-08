@@ -5,10 +5,14 @@ from unittest.mock import Mock, patch
 from icloudpd.base import lp_filename_concatinator as mock_lp_filename_generator
 from icloudpd.filename_policies import build_filename_with_policies
 from icloudpd.paths import clean_windows_filename, remove_unicode_chars
-from pyicloud_ipd.asset_version import AssetVersion
+from pyicloud_ipd.asset_version import (
+    AssetVersion,
+    add_suffix_to_filename,
+    calculate_version_filename,
+)
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.item_type import AssetItemType
-from pyicloud_ipd.utils import disambiguate_filenames
+from pyicloud_ipd.utils import disambiguate_filenames, size_to_suffix
 from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize, VersionSize
 
 
@@ -393,11 +397,6 @@ class CleanWindowsFilenameTestCase(TestCase):
         self.assertEqual(clean_windows_filename("CONSOLE.jpg", is_windows=True), "CONSOLE.jpg")
         self.assertEqual(clean_windows_filename("IMG_0001.jpg", is_windows=True), "IMG_0001.jpg")
 
-    def test_trailing_dots_and_spaces(self) -> None:
-        self.assertEqual(clean_windows_filename("photo. ", is_windows=True), "photo")
-        self.assertEqual(clean_windows_filename("photo...", is_windows=True), "photo")
-        self.assertEqual(clean_windows_filename("photo.jpg ", is_windows=True), "photo.jpg")
-
     def test_other_platforms_keep_working_names(self) -> None:
         # Existing files on Linux, macOS or a NAS must keep matching, so
         # nothing is renamed (and re-downloaded, or pruned as an orphan)
@@ -405,43 +404,108 @@ class CleanWindowsFilenameTestCase(TestCase):
         self.assertEqual(clean_windows_filename("aux.png", is_windows=False), "aux.png")
         self.assertEqual(clean_windows_filename("photo.", is_windows=False), "photo.")
 
-    def test_trailing_dot_collision_on_windows(self) -> None:
-        # Stripping the trailing dot makes these the same final name on
-        # Windows; they stay distinct where the dot already works
-        self.assertEqual(
-            clean_windows_filename("photo.", is_windows=True),
-            clean_windows_filename("photo", is_windows=True),
-        )
-        self.assertNotEqual(
-            clean_windows_filename("photo.", is_windows=False),
-            clean_windows_filename("photo", is_windows=False),
-        )
 
+class WindowsFinalFilenameTestCase(TestCase):
+    """Reserved-name cleaning runs on the saved version/live-photo name,
+    as in base.py: after calculate_version_filename and, for live photos,
+    after the size suffix."""
 
-class BuildFilenameWithPoliciesWindowsTestCase(TestCase):
-    def _build(self, raw_filename: str, policy: FileMatchPolicy, cleaner: Any) -> str:
+    def _base(self, raw_filename: str, policy: FileMatchPolicy, cleaner: Any) -> str:
         photo = Mock()
         photo.id = "AZS4c@"  # base64 starts with QVpTNGN
         photo.item_type_extension = "jpg"
         photo.calculate_filename.return_value = raw_filename
+        return build_filename_with_policies(policy, cleaner, photo)
+
+    def _version_filename(
+        self,
+        raw_filename: str,
+        size: AssetVersionSize,
+        version_type: str,
+        policy: FileMatchPolicy = FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+        cleaner: Any = lambda name: name,
+        filename_override: str | None = None,
+    ) -> str:
+        base = self._base(raw_filename, policy, cleaner)
+        version = AssetVersion(1, "http", version_type, "blah")
         with patch("icloudpd.paths.sys.platform", "win32"):
-            return build_filename_with_policies(policy, cleaner, photo)
+            return clean_windows_filename(
+                calculate_version_filename(
+                    base,
+                    version,
+                    size,
+                    mock_lp_filename_generator,
+                    AssetItemType.IMAGE,
+                    filename_override,
+                )
+            )
+
+    def _live_photo_filename(self, raw_filename: str, size: LivePhotoVersionSize) -> str:
+        base = self._base(
+            raw_filename, FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX, lambda name: name
+        )
+        version = AssetVersion(1, "http", "com.apple.quicktime-movie", "blah")
+        filename = calculate_version_filename(
+            base, version, size, mock_lp_filename_generator, AssetItemType.IMAGE
+        )
+        if size != LivePhotoVersionSize.ORIGINAL:
+            filename = add_suffix_to_filename(size_to_suffix(size), filename)
+        with patch("icloudpd.paths.sys.platform", "win32"):
+            return clean_windows_filename(filename)
+
+    def test_reserved_stem_original_gets_underscore(self) -> None:
+        self.assertEqual(
+            self._version_filename("CON.HEIC", AssetVersionSize.ORIGINAL, "public.heic"),
+            "CON_.HEIC",
+        )
+
+    def test_version_suffix_names_stay_valid(self) -> None:
+        # CON-medium.JPG / CON-adjusted.JPG are valid on Windows and are
+        # what existing users already have on disk
+        self.assertEqual(
+            self._version_filename("CON.HEIC", AssetVersionSize.MEDIUM, "public.jpeg"),
+            "CON-medium.JPG",
+        )
+        self.assertEqual(
+            self._version_filename(
+                "CON.HEIC",
+                AssetVersionSize.ADJUSTED,
+                "public.jpeg",
+                filename_override="CON-adjusted.JPG",
+            ),
+            "CON-adjusted.JPG",
+        )
+
+    def test_live_photo_names_stay_valid(self) -> None:
+        self.assertEqual(
+            self._live_photo_filename("CON.HEIC", LivePhotoVersionSize.ORIGINAL),
+            "CON_HEVC.MOV",
+        )
+        self.assertEqual(
+            self._live_photo_filename("CON.HEIC", LivePhotoVersionSize.MEDIUM),
+            "CON_HEVC-medium.MOV",
+        )
+        # No trailing-dot stripping: photo. still gains its .MOV
+        self.assertEqual(
+            self._live_photo_filename("photo.", LivePhotoVersionSize.ORIGINAL),
+            "photo.MOV",
+        )
 
     def test_unicode_cleaner_can_leave_reserved_name(self) -> None:
-        # The unicode cleaner runs first, so CON\u00e9.jpg reaches the
-        # Windows cleaning as CON.jpg and still gets its underscore
         self.assertEqual(
-            self._build(
+            self._version_filename(
                 "CON\u00e9.jpg",
-                FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
-                remove_unicode_chars,
+                AssetVersionSize.ORIGINAL,
+                "public.jpeg",
+                cleaner=remove_unicode_chars,
             ),
-            "CON_.jpg",
+            "CON_.JPG",
         )
 
     def test_name_id7_suffix_already_usable(self) -> None:
-        # The id suffix makes the stem non-reserved, so no extra underscore
         self.assertEqual(
-            self._build("CON.jpg", FileMatchPolicy.NAME_ID7, lambda name: name),
-            "CON_QVpTNGN.jpg",
+            self._version_filename(
+                "CON.jpg", AssetVersionSize.ORIGINAL, "public.jpeg", FileMatchPolicy.NAME_ID7
+            ),
+            "CON_QVpTNGN.JPG",
         )

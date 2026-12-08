@@ -3,7 +3,6 @@
 from typing import Callable
 
 from foundation.core import partial_2_1
-from icloudpd.paths import clean_windows_filename
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.services.photos import (
     PhotoAsset,
@@ -24,8 +23,7 @@ def build_filename_with_policies(
     filename_cleaner_transformer = apply_filename_cleaner(filename_cleaner)
     cleaned_filename = filename_cleaner_transformer(raw_filename)
     policy_transformer = apply_file_match_policy(file_match_policy, photo.id)
-    # Windows cleaning runs last, on the final name (see clean_windows_filename)
-    return clean_windows_filename(policy_transformer(cleaned_filename))
+    return policy_transformer(cleaned_filename)
 
 
 def create_filename_builder(
