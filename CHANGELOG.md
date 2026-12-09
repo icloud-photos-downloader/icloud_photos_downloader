@@ -28,6 +28,8 @@
 
 - fix: on Windows only, a saved filename whose stem is a reserved device name (e.g. `CON.HEIC`, `aux.png`, `COM1.mov`) now gets a trailing underscore (`CON_.HEIC`) so it can be stored and matched on later runs; version and live-photo names that are already valid there (e.g. `CON-medium.JPG`, `CON_HEVC.MOV`), names made usable by `--file-match-policy name-id7` (e.g. `CON_QVpTNGN.jpg`), and all names on other platforms are unchanged
 
+- fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only

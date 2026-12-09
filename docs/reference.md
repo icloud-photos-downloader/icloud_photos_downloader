@@ -99,6 +99,10 @@ code 2 without doing anything. The rejected combinations are listed with each op
     ```{versionadded} 1.33.0
     ```
 
+    ```{versionchanged} 1.36.0
+    Can be combined with [`--ignore-indexing-state`](ignore-indexing-state-parameter)
+    ```
+
     Use `--library` to select a shared library and a dedicated `--directory` that
     is not shared with other accounts, libraries, or downloader processes.
     Overlapping destinations in the same command are rejected.
@@ -279,6 +283,10 @@ code 2 without doing anything. The rejected combinations are listed with each op
     reporting `RUNNING`.
 
     ```{versionadded} 1.34.0
+    ```
+
+    ```{versionchanged} 1.36.0
+    Can be combined with [`--prune-orphans`](prune-orphans-parameter)
     ```
 
 (watch-with-interval-parameter)=
