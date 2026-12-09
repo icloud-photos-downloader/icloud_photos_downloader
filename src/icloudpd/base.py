@@ -1873,6 +1873,12 @@ def core_single_run(
                             logger.warning(
                                 "Skipping orphan pruning: only supported for shared libraries"
                             )
+                        elif (
+                            user_config.ignore_indexing_state
+                            and library_object.indexing_state_ignored
+                            and not library_object.indexing_check_failed_on_missing_index
+                        ):
+                            logger.warning("Skipping pruning: iCloud is still indexing the library")
                         else:
                             try:
                                 scope = download_scope(global_config, user_config, library_object)

@@ -151,9 +151,11 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     The option is rejected (exit code 2) without a shared library selected with `--library`
     (the default `PrimarySync` is not accepted), when combined with `--delete-after-download`,
-    `--keep-icloud-recent-days`, `--only-print-filenames` or
-    [`--ignore-indexing-state`](ignore-indexing-state-parameter), and when its `--directory`
+    `--keep-icloud-recent-days` or `--only-print-filenames`, and when its `--directory`
     is inside, or contains, the `--directory` of another configuration in the same command.
+    When combined with [`--ignore-indexing-state`](ignore-indexing-state-parameter), pruning
+    still runs when iCloud's indexing check failed on a missing `CPLContainerRelation` index,
+    and is skipped with a warning for that run when iCloud kept reporting `RUNNING`.
     An empty shared library is deliberately not pruned; remove its local files manually if intended.
 
     An OS lock on `.icloudpd-prune.lock` prevents overlapping pruning runs
@@ -269,10 +271,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
     run.
 
     Can't be combined with [`--auto-delete`](auto-delete-parameter),
-    [`--delete-after-download`](delete-after-download-parameter),
-    [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) or
-    [`--prune-orphans`](prune-orphans-parameter) (exit code 2), so that an incomplete listing can
-    never lead to deletions.
+    [`--delete-after-download`](delete-after-download-parameter) or
+    [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) (exit code 2), so that an
+    incomplete listing can never lead to deletions. Can be combined with
+    [`--prune-orphans`](prune-orphans-parameter): pruning still runs when iCloud's check failed
+    on a missing `CPLContainerRelation` index, and is skipped with a warning when iCloud kept
+    reporting `RUNNING`.
 
     ```{versionadded} 1.34.0
     ```

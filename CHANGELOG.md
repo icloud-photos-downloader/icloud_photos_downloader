@@ -24,6 +24,7 @@
 - fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
 
 - fix: negative values for `--recent`, `--until-found`, `--keep-icloud-recent-days`, `--delete-list-max` and `--watch-with-interval`, and out-of-range `--smtp-port` values (including `0`, which used to fall back to smtplib's default port) are now rejected before signing in (a negative `--recent` crashed, a negative watch interval busy-looped without waiting, and a negative keep-days value deleted like 0); `--watch-with-interval 0` still means no watch mode, and the wait between watch runs is now the full interval (an interval of 1 used to wait nothing)
+- behavior change: `--ignore-indexing-state` can now be combined with `--prune-orphans`; pruning still runs when iCloud's indexing check failed on a missing `CPLContainerRelation` index, and is skipped with a warning for that run when iCloud kept reporting `RUNNING` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
 
 - fix: on Windows only, a saved filename whose stem is a reserved device name (e.g. `CON.HEIC`, `aux.png`, `COM1.mov`) now gets a trailing underscore (`CON_.HEIC`) so it can be stored and matched on later runs; version and live-photo names that are already valid there (e.g. `CON-medium.JPG`, `CON_HEVC.MOV`), names made usable by `--file-match-policy name-id7` (e.g. `CON_QVpTNGN.jpg`), and all names on other platforms are unchanged
 

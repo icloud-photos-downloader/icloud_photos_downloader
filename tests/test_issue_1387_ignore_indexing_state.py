@@ -206,7 +206,6 @@ class IgnoreIndexingStateCliTest(TestCase):
             ["--delete-after-download"],
             ["--keep-icloud-recent-days", "30"],
             ["--keep-icloud-recent-days", "0"],
-            ["--prune-orphans", "--library", "SharedSync-1234"],
         ]
         for deleting in deleting_options:
             for options in [
@@ -220,7 +219,7 @@ class IgnoreIndexingStateCliTest(TestCase):
                     self.assertEqual(result.exit_code, 2, "exit code")
                     self.assertIn(
                         "--ignore-indexing-state cannot be combined with --auto-delete, "
-                        "--delete-after-download, --keep-icloud-recent-days or --prune-orphans",
+                        "--delete-after-download or --keep-icloud-recent-days",
                         result.output,
                     )
                     run_with_configs.assert_not_called()
