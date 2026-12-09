@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
+
 ## 1.36.0 (2026-12-09)
 
 - behavior change: `--auto-delete` tracks files by iCloud asset ID and deletes unchanged, uniquely owned files only after two complete scans without that ID and confirmation in Recently Deleted. The first complete run hashes existing files matched to active assets and deletes nothing. Limited or filtered runs (including `--recent`, `--until-found` and `--skip-screenshots`) still download but skip cleanup. Cron jobs using these filters stop deleting local files. Local copies of assets already gone from iCloud before the baseline stay on disk. Files already deleted locally by an earlier version stay deleted [#1375](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1375)
