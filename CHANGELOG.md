@@ -27,6 +27,7 @@
 - behavior change: `--ignore-indexing-state` can now be combined with `--prune-orphans`; pruning still runs when iCloud's indexing check failed on a missing `CPLContainerRelation` index, and is skipped with a warning for that run when iCloud kept reporting `RUNNING` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
 
 - fix: on Windows only, a saved filename whose stem is a reserved device name (e.g. `CON.HEIC`, `aux.png`, `COM1.mov`) now gets a trailing underscore (`CON_.HEIC`) so it can be stored and matched on later runs; version and live-photo names that are already valid there (e.g. `CON-medium.JPG`, `CON_HEVC.MOV`), names made usable by `--file-match-policy name-id7` (e.g. `CON_QVpTNGN.jpg`), and all names on other platforms are unchanged
+- fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
 
 ## 1.35.0 (2026-11-27)
 

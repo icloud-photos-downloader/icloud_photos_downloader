@@ -793,7 +793,21 @@ class HasAssetDateTestCase(TestCase):
             ({}, False),
             ({"assetDate": {}}, False),
             ({"assetDate": {"value": None}}, False),
+            # outside the datetime range: asset_date falls back to 1970, so
+            # the date must count as missing, or --keep-icloud-recent-days
+            # would take the asset for a 1970 photo and delete it
+            ({"assetDate": {"value": 253402300800000}}, False),
+            ({"assetDate": {"value": -62135596800001}}, False),
         ]:
             with self.subTest(fields=fields):
                 asset = PhotoAsset({"fields": {}}, {"fields": fields})
                 self.assertEqual(expected, asset.has_asset_date)
+
+    def test_asset_date_out_of_range_falls_back_to_epoch(self) -> None:
+        for value in (253402300800000, -62135596800001):
+            with self.subTest(value=value):
+                asset = PhotoAsset(
+                    {"fields": {}}, {"fields": {"assetDate": {"value": value}}}
+                )
+                self.assertEqual(datetime.datetime.fromtimestamp(0), asset.asset_date)
+                self.assertFalse(asset.has_asset_date)

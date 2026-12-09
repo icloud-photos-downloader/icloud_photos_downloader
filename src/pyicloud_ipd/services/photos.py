@@ -5,7 +5,7 @@ import logging
 import re
 import time
 import typing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Generator, Sequence, Tuple, cast
 from urllib.parse import urlencode
 
@@ -1146,23 +1146,28 @@ class PhotoAsset:
         return created_date
 
     @property
-    def asset_date(self) -> datetime:
+    def _asset_datetime(self) -> datetime | None:
+        """The creation date from assetDate (unix milliseconds), or None when
+        iCloud gave no usable one. Epoch plus timedelta instead of
+        fromtimestamp, whose range is platform dependent: on Windows it
+        raises OSError for dates before 1970 (a scanned photo), which
+        neither asset_date nor has_asset_date caught."""
         try:
-            dt = datetime.fromtimestamp(
-                self._asset_record["fields"]["assetDate"]["value"] / 1000.0, tz=pytz.utc
+            return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+                milliseconds=self._asset_record["fields"]["assetDate"]["value"]
             )
-        except (KeyError, TypeError, ValueError):
-            dt = datetime.fromtimestamp(0)
-        return dt
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+
+    @property
+    def asset_date(self) -> datetime:
+        dt = self._asset_datetime
+        return dt if dt is not None else datetime.fromtimestamp(0)
 
     @property
     def has_asset_date(self) -> bool:
         """False when iCloud gave no usable creation date and asset_date fell back to 1970"""
-        try:
-            self._asset_record["fields"]["assetDate"]["value"] / 1000.0
-            return True
-        except (KeyError, TypeError, ValueError):
-            return False
+        return self._asset_datetime is not None
 
     @property
     def added_date(self) -> datetime:
