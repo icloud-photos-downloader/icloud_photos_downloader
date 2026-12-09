@@ -806,8 +806,6 @@ class HasAssetDateTestCase(TestCase):
     def test_asset_date_out_of_range_falls_back_to_epoch(self) -> None:
         for value in (253402300800000, -62135596800001):
             with self.subTest(value=value):
-                asset = PhotoAsset(
-                    {"fields": {}}, {"fields": {"assetDate": {"value": value}}}
-                )
+                asset = PhotoAsset({"fields": {}}, {"fields": {"assetDate": {"value": value}}})
                 self.assertEqual(datetime.datetime.fromtimestamp(0), asset.asset_date)
                 self.assertFalse(asset.has_asset_date)

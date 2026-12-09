@@ -5,7 +5,7 @@ import logging
 import re
 import time
 import typing
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Dict, Generator, Sequence, Tuple, cast
 from urllib.parse import urlencode
 
@@ -1153,7 +1153,7 @@ class PhotoAsset:
         raises OSError for dates before 1970 (a scanned photo), which
         neither asset_date nor has_asset_date caught."""
         try:
-            return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+            return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
                 milliseconds=self._asset_record["fields"]["assetDate"]["value"]
             )
         except (KeyError, TypeError, ValueError, OverflowError):
