@@ -790,6 +790,10 @@ class HasAssetDateTestCase(TestCase):
             ({"assetDate": {"value": 1533021744816}}, True),
             # a real date before 1970, e.g. a scanned photo
             ({"assetDate": {"value": -315619200000}}, True),
+            # the edges of the representable range are still real dates:
+            # 9999-12-31 23:59:59.999 and 0001-01-01 00:00:00 UTC
+            ({"assetDate": {"value": 253402300799999}}, True),
+            ({"assetDate": {"value": -62135596800000}}, True),
             ({}, False),
             ({"assetDate": {}}, False),
             ({"assetDate": {"value": None}}, False),
@@ -798,13 +802,21 @@ class HasAssetDateTestCase(TestCase):
             # would take the asset for a 1970 photo and delete it
             ({"assetDate": {"value": 253402300800000}}, False),
             ({"assetDate": {"value": -62135596800001}}, False),
+            ({"assetDate": {"value": 10**20}}, False),
         ]:
             with self.subTest(fields=fields):
                 asset = PhotoAsset({"fields": {}}, {"fields": fields})
                 self.assertEqual(expected, asset.has_asset_date)
 
+    def test_asset_date_before_1970(self) -> None:
+        # a valid pre-1970 date (a scanned photo) must parse on every
+        # platform; fromtimestamp raises OSError for it on Windows
+        asset = PhotoAsset({"fields": {}}, {"fields": {"assetDate": {"value": -315619200000}}})
+        self.assertEqual(datetime.datetime(1960, 1, 1, tzinfo=datetime.UTC), asset.asset_date)
+        self.assertTrue(asset.has_asset_date)
+
     def test_asset_date_out_of_range_falls_back_to_epoch(self) -> None:
-        for value in (253402300800000, -62135596800001):
+        for value in (253402300800000, -62135596800001, 10**20):
             with self.subTest(value=value):
                 asset = PhotoAsset({"fields": {}}, {"fields": {"assetDate": {"value": value}}})
                 self.assertEqual(datetime.datetime.fromtimestamp(0), asset.asset_date)

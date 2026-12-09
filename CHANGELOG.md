@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
+
 ## 1.36.0 (2026-12-09)
 
 - behavior change: `--auto-delete` tracks files by iCloud asset ID and deletes unchanged, uniquely owned files only after two complete scans without that ID and confirmation in Recently Deleted. The first complete run hashes existing files matched to active assets and deletes nothing. Limited or filtered runs (including `--recent`, `--until-found` and `--skip-screenshots`) still download but skip cleanup. Cron jobs using these filters stop deleting local files. Local copies of assets already gone from iCloud before the baseline stay on disk. Files already deleted locally by an earlier version stay deleted [#1375](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1375)
@@ -24,7 +26,6 @@
 - fix: sign-in failed with "Failed to initiate srp authentication" and `-900007` for accounts where Apple refuses the first attempt; icloudpd now sends it once more with a new key, as the browser does [#1499](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1499)
 - fix: a complete listing was reported as "iCloud listed only X of Y items" with exit code 1 when iCloud's count includes items it doesn't list; icloudpd now asks iCloud again where the listing stopped and at the last counted position, and only reports an error when more items come back [#1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)
 - fix: `--skip-created-before`/`--skip-created-after` intervals with trailing garbage (e.g. `20days`, `20dfoo`) are now rejected instead of being silently read as `20d`
-- fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
 - chore: the release notes also list every pull request with its author and the new contributors
 - chore: a pull request template with three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used), a check that they're answered, and `AGENTS.md` (with `CLAUDE.md` pointing to it) for AI coding tools [#1493](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1493)
 
