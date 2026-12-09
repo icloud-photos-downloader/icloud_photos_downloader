@@ -21,7 +21,6 @@ from pyicloud_ipd.asset_version import (
     ITEM_TYPE_EXTENSIONS,
     AssetVersion,
     add_suffix_to_filename,
-    calculate_version_filename,
 )
 from pyicloud_ipd.exceptions import (
     PyiCloudServiceNotActivatedException,
@@ -1238,23 +1237,6 @@ class PhotoAsset:
         if item_type in ITEM_TYPE_EXTENSIONS:
             return ITEM_TYPE_EXTENSIONS[item_type]
         return "unknown"
-
-    def calculate_version_filename(
-        self,
-        version: AssetVersion,
-        version_size: VersionSize,
-        lp_filename_generator: Callable[[str], str],
-        filename_override: str | None = None,
-    ) -> str:
-        """Calculate filename for a specific asset version."""
-        return calculate_version_filename(
-            self.filename,
-            version,
-            version_size,
-            lp_filename_generator,
-            self.item_type,
-            filename_override,
-        )
 
     @property
     def versions(self) -> Dict[VersionSize, AssetVersion]:

@@ -58,7 +58,7 @@ from icloudpd.filename_policies import build_filename_with_policies, create_file
 from icloudpd.log_level import LogLevel
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
-from icloudpd.paths import local_download_path, remove_unicode_chars
+from icloudpd.paths import clean_windows_filename, local_download_path, remove_unicode_chars
 from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
@@ -1021,13 +1021,17 @@ def download_builder(
 
         version = versions[download_size]
         photo_filename = filename_builder(photo)
-        filename = calculate_version_filename(
-            photo_filename,
-            version,
-            download_size,
-            lp_filename_generator,
-            photo.item_type,
-            filename_overrides.get(download_size),
+        # Windows reserved-name cleaning runs on the final version name,
+        # after the size suffix: CON-medium.JPG is already valid there
+        filename = clean_windows_filename(
+            calculate_version_filename(
+                photo_filename,
+                version,
+                download_size,
+                lp_filename_generator,
+                photo.item_type,
+                filename_overrides.get(download_size),
+            )
         )
 
         download_path = local_download_path(filename, download_dir)
@@ -1188,6 +1192,9 @@ def download_builder(
                 )
             else:
                 pass
+            # As above, only a live-photo stem that is itself reserved
+            # changes; CON_HEVC.MOV is already valid on Windows
+            lp_filename = clean_windows_filename(lp_filename)
             # --live-photo-directory keeps the videos apart, with the same folder structure (#94)
             lp_download_dir = (
                 os.path.normpath(os.path.join(live_photo_directory, date_path))
@@ -1431,9 +1438,15 @@ def _asset_names(asset: PhotoAsset) -> set[str]:
     """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
     (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
     plain = asset.filename
+    id7 = apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
+    # On Windows the name on disk has reserved-name cleaning applied, but a
+    # --delete-list line may carry the raw iCloud name (CON.HEIC), so match
+    # both; off Windows the cleaned names equal the raw ones
     return {
         plain.upper(),
-        apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain).upper(),
+        clean_windows_filename(plain).upper(),
+        id7.upper(),
+        clean_windows_filename(id7).upper(),
     }
 
 

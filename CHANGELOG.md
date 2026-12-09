@@ -25,6 +25,8 @@
 
 - fix: negative values for `--recent`, `--until-found`, `--keep-icloud-recent-days`, `--delete-list-max` and `--watch-with-interval`, and out-of-range `--smtp-port` values (including `0`, which used to fall back to smtplib's default port) are now rejected before signing in (a negative `--recent` crashed, a negative watch interval busy-looped without waiting, and a negative keep-days value deleted like 0); `--watch-with-interval 0` still means no watch mode, and the wait between watch runs is now the full interval (an interval of 1 used to wait nothing)
 
+- fix: on Windows only, a saved filename whose stem is a reserved device name (e.g. `CON.HEIC`, `aux.png`, `COM1.mov`) now gets a trailing underscore (`CON_.HEIC`) so it can be stored and matched on later runs; version and live-photo names that are already valid there (e.g. `CON-medium.JPG`, `CON_HEVC.MOV`), names made usable by `--file-match-policy name-id7` (e.g. `CON_QVpTNGN.jpg`), and all names on other platforms are unchanged
+
 ## 1.35.0 (2026-11-27)
 
 - chore: the docs workflow asks for the Pages permissions it needs, now that the default workflow token is read-only
