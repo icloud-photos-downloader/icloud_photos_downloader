@@ -91,3 +91,24 @@ class CheckPrDescriptionTestCase(TestCase):
     def test_description_without_the_template(self) -> None:
         self.assertEqual(ALL, check.missing_answers("Fixes #1511\n\nSome description."))
         self.assertEqual(ALL, check.missing_answers(""))
+
+    def test_answers_in_plain_text(self) -> None:
+        """Without the bold and with slightly different wording, as on #1539"""
+        for body in (
+            "Tested against a real iCloud account? No.\n"
+            "Touches downloading/deleting? Indirectly, no delete logic changes.\n"
+            "AI tool used? Muse assisted; I reviewed the change.",
+            "- Tested on a real iCloud account: yes\n"
+            "- __Touches downloading or deleting?__ no\n"
+            "- ai tools used: none",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual([], check.missing_answers(body))
+
+    def test_unanswered_in_plain_text(self) -> None:
+        body = "Tested against a real iCloud account?\nTouches downloading?\n\nAI tool used?"
+        self.assertEqual(ALL, check.missing_answers(body))
+
+    def test_mention_in_a_sentence_is_not_an_answer(self) -> None:
+        body = "I tested against a real iCloud account: fine. This touches downloading: yes."
+        self.assertEqual(ALL, check.missing_answers(body))
