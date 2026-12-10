@@ -74,6 +74,7 @@ There are some requirements for pull requests:
 * Make sure your change is documented in the
 [Unreleased](CHANGELOG.md#unreleased) section in the CHANGELOG.md.
 * Fill in the description from the [pull request template](.github/pull_request_template.md) and answer its three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used); a check fails while they're unanswered. Pull requests created with `gh pr create --body` or through the API don't get the template automatically.
+* Please write the description, commit messages and code comments in English, so that every maintainer and user can read them.
 * AI tools are welcome. Please say which one you used, and make sure you understand and have run the change. [AGENTS.md](AGENTS.md) has the rules in short for AI coding tools.
 
 If you need to make any changes to the `pyicloud` library,
@@ -146,7 +147,7 @@ Note: that the step expects executables to be already prepared by previous steps
 Building NPM packages (with single executables; platform-specific):
 
 ``` sh
-scripts/build_npm 1.35.0
+scripts/build_npm 1.36.0
 ```
 Note: that the step expects executables to be already prepared by previous steps
 
