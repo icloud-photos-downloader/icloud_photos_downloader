@@ -573,14 +573,15 @@ class WindowsDownloadBuilderTestCase(TestCase):
         asset = Mock()
         asset.filename = "CON.HEIC"
         asset.id = "AZS4c@"  # base64 starts with QVpTNGN
+        asset.size = 1234
         with patch("icloudpd.paths.sys.platform", "win32"):
             self.assertEqual(
                 _asset_names(asset),
-                {"CON.HEIC", "CON_.HEIC", "CON_QVPTNGN.HEIC"},
+                {"CON.HEIC", "CON_.HEIC", "CON_QVPTNGN.HEIC", "CON-1234.HEIC"},
             )
         # Off Windows the set is unchanged: raw names only
         with patch("icloudpd.paths.sys.platform", "linux"):
             self.assertEqual(
                 _asset_names(asset),
-                {"CON.HEIC", "CON_QVPTNGN.HEIC"},
+                {"CON.HEIC", "CON_QVPTNGN.HEIC", "CON-1234.HEIC"},
             )

@@ -437,6 +437,28 @@ class DeleteFromListTestCase(TestCase):
         real.assert_called_once()
         self.assertEqual(real.call_args.args[2].id, asset.id)
 
+    def test_matches_size_suffixed_filenames(self) -> None:
+        # name-size-dedup-with-suffix saved the second IMG_0010.HEIC as IMG_0010-1010.HEIC
+        status, real, _ = self.run_delete(
+            make_library(50), f"IMG_0010-1010.HEIC\t1010\t{unix(10)}\n"
+        )
+        self.assertEqual(status, 0)
+        real.assert_called_once()
+        self.assertEqual(real.call_args.args[2].id, "id10")
+
+    def test_size_suffix_of_another_size_deletes_nothing(self) -> None:
+        # two photos named IMG.JPG; each suffix belongs to the other one's size
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(
+            FakeAlbum([FakeAsset("a", "IMG.JPG", 100, date), FakeAsset("b", "IMG.JPG", 200, date)])
+        )
+        stamp = int(date.timestamp())
+        for content in (f"IMG-200.JPG\t100\t{stamp}\n", f"IMG-100.JPG\t200\t{stamp}\n"):
+            status, real, dry = self.run_delete(library, content)
+            self.assertEqual(status, 1)  # not found
+            real.assert_not_called()
+            dry.assert_not_called()
+
     def test_ambiguous_match_is_skipped_and_reported(self) -> None:
         library = make_library(20)
         twin = FakeAsset(

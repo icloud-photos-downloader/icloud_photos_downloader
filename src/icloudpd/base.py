@@ -1435,19 +1435,21 @@ def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry
 
 
 def _asset_names(asset: PhotoAsset) -> set[str]:
-    """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
-    (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
+    """The names an asset can have on disk: plain, with the id suffix of `--file-match-policy name-id7`
+    (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them),
+    or with its own size as suffix, as `name-size-dedup-with-suffix` names a second photo with the same name."""
     plain = asset.filename
     id7 = apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
+    names = [plain, id7]
+    size = _asset_size(asset)
+    if size is not None:
+        # `--file-match-policy name-size-dedup-with-suffix` names the second photo with the same
+        # name NAME-<size>.EXT; only the asset's own size is accepted as that suffix
+        names.append(f"-{size}.".join(plain.rsplit(".", 1)))
     # On Windows the name on disk has reserved-name cleaning applied, but a
     # --delete-list line may carry the raw iCloud name (CON.HEIC), so match
     # both; off Windows the cleaned names equal the raw ones
-    return {
-        plain.upper(),
-        clean_windows_filename(plain).upper(),
-        id7.upper(),
-        clean_windows_filename(id7).upper(),
-    }
+    return {variant.upper() for name in names for variant in (name, clean_windows_filename(name))}
 
 
 def _asset_size(asset: PhotoAsset) -> int | None:
