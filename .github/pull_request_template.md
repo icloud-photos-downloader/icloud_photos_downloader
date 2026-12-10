@@ -1,4 +1,4 @@
-<!-- Thanks for contributing! The lines below help the review; delete what doesn't apply. -->
+<!-- Thanks for contributing! The lines below help the review; delete what doesn't apply. Please write in English, so that every maintainer and user can read it. -->
 
 ## What and why
 
