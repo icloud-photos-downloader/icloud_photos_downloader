@@ -128,7 +128,9 @@ def disambiguate_filenames(
     # adjusted
     if AssetVersionSize.ADJUSTED in _sizes:
         if AssetVersionSize.ORIGINAL not in _sizes:
-            if AssetVersionSize.ADJUSTED not in _results:
+            # an asset iCloud lists without an original has nothing to fall
+            # back to; leave it out and the caller logs and skips it
+            if AssetVersionSize.ADJUSTED not in _results and AssetVersionSize.ORIGINAL in _versions:
                 # clone
                 _results[AssetVersionSize.ADJUSTED] = copy.copy(
                     _versions[AssetVersionSize.ORIGINAL]
@@ -151,7 +153,7 @@ def disambiguate_filenames(
     if AssetVersionSize.ALTERNATIVE in _sizes:
         if AssetVersionSize.ALTERNATIVE not in _results:
             # Only clone from original when alternative is missing AND original is not requested
-            if AssetVersionSize.ORIGINAL not in _sizes:
+            if AssetVersionSize.ORIGINAL not in _sizes and AssetVersionSize.ORIGINAL in _versions:
                 _results[AssetVersionSize.ALTERNATIVE] = copy.copy(
                     _versions[AssetVersionSize.ORIGINAL]
                 )
@@ -190,6 +192,7 @@ def disambiguate_filenames(
             ]
             and _size not in _results
             and AssetVersionSize.ORIGINAL not in _sizes
+            and AssetVersionSize.ORIGINAL in _versions
         ):
             # ensure original is downloaded - mimic existing behavior
             _results[AssetVersionSize.ORIGINAL] = copy.copy(_versions[AssetVersionSize.ORIGINAL])

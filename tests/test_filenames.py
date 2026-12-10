@@ -367,6 +367,26 @@ class PathsTestCase(TestCase):
         self.assertIn(AssetVersionSize.ALTERNATIVE, _result)
         self.assertEqual(_overrides, {})
 
+    def test_disambiguate_filenames_no_original_to_fall_back_to(self) -> None:
+        """an asset iCloud lists without an original (damaged or never fully
+        uploaded) has nothing to clone for a missing adjusted, alternative
+        or thumb size; the caller logs and skips it, as for --size original"""
+        mock_photo = create_mock_photo_asset()
+        _setup: Dict[VersionSize, AssetVersion] = {
+            AssetVersionSize.MEDIUM: AssetVersion(1, "http", "public.jpeg", "blah"),
+        }
+        for _sizes in (
+            [AssetVersionSize.ADJUSTED],
+            [AssetVersionSize.ALTERNATIVE],
+            [AssetVersionSize.THUMB],
+        ):
+            with self.subTest(sizes=_sizes):
+                _result, _overrides = disambiguate_filenames(
+                    _setup, _sizes, mock_photo, mock_lp_filename_generator, "IMG_1.JPG"
+                )
+                self.assertEqual(_result, {})
+                self.assertEqual(_overrides, {})
+
     def test_disambiguate_filenames_overrides_keep_base_filename(self) -> None:
         """overrides are built from the given base filename, e.g. with the name-id7 suffix (#1249)"""
         mock_photo = create_mock_photo_asset()
