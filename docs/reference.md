@@ -252,12 +252,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
     checks the indexing state up to 15 times, about 4 seconds apart, and stops with
     "Apple iCloud Photo Library (<zone>) has not finished indexing yet" if iCloud never answers that
     indexing has finished. iCloud can keep giving that answer for hours for a library that lists
-    normally.
+    normally. A check that iCloud answers with `ATOMIC_ERROR` instead of a state uses up one of
+    those attempts, with or without this option; if every check ends that way, the run stops with
+    that error.
 
     With this option, icloudpd continues after the last check if every answer said the library is
     still indexing, and logs a warning that the listing may be incomplete. The message at the end
     of the run says so too, instead of "All photos and videos have been downloaded". Any other
-    answer, such as an error or another state, still stops the run, with one exception below.
+    answer, such as another error or state, still stops the run, with one exception below.
 
     While iCloud reports this state, the listing may really be incomplete, so some assets may not
     be downloaded. A later run without the option, once iCloud reports that indexing has finished,
