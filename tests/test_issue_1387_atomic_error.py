@@ -88,7 +88,7 @@ def test_option_continues_on_the_other_answers(
     assert library.indexing_state_ignored
     # still RUNNING as far as known, so --prune-orphans stays skipped
     assert not library.indexing_check_failed_on_missing_index
-    assert "RUNNING on all 14 of 15 checks that returned a state" in caplog.text
+    assert "RUNNING on every check that returned a state, 14 of 15" in caplog.text
 
 
 def test_option_continues_on_the_missing_index_answer() -> None:
@@ -98,9 +98,30 @@ def test_option_continues_on_the_missing_index_answer() -> None:
 
 
 def test_option_does_not_accept_another_failure() -> None:
-    answers = [ATOMIC] + [state("FAILED", "something else")] * (ATTEMPTS - 1)
-    with pytest.raises(PyiCloudServiceNotActivatedException):
-        check(answers, ignore=True)
+    """Also not when the ATOMIC_ERROR and only RUNNING answers come after it"""
+    other_failure = state("FAILED", "something else")
+    for answers in (
+        [ATOMIC] + [other_failure] * (ATTEMPTS - 1),
+        [other_failure, ATOMIC] + [state("RUNNING")] * (ATTEMPTS - 2),
+    ):
+        with pytest.raises(PyiCloudServiceNotActivatedException):
+            check(answers, ignore=True)
+
+
+@pytest.mark.parametrize(
+    ("answer", "missing_index"),
+    [(state("RUNNING"), False), (state("FAILED", MISSING_INDEX), True)],
+)
+def test_option_needs_only_one_answer(answer: mock.Mock, missing_index: bool) -> None:
+    library, _, _ = check([ATOMIC] * (ATTEMPTS - 1) + [answer], ignore=True)
+    assert library.indexing_state_ignored
+    assert library.indexing_check_failed_on_missing_index == missing_index
+
+
+def test_finished_on_the_last_attempt() -> None:
+    library, session, _ = check([ATOMIC] * (ATTEMPTS - 1) + [state("FINISHED")])
+    assert session.post.call_count == ATTEMPTS
+    assert not library.indexing_state_ignored
 
 
 @pytest.mark.parametrize(

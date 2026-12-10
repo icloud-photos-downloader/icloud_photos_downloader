@@ -416,7 +416,7 @@ class PhotoLibrary:
             checks = (
                 f"all {INDEXING_STATE_ATTEMPTS} checks"
                 if answers == INDEXING_STATE_ATTEMPTS
-                else f"all {answers} of {INDEXING_STATE_ATTEMPTS} checks that returned a state"
+                else f"every check that returned a state, {answers} of {INDEXING_STATE_ATTEMPTS}"
             )
             if self.ignore_indexing_state and all_ignorable:
                 if all_running:
