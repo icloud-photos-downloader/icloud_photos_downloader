@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: a valid two-factor code entered in the web UI no longer ends the sign-in with "Failed to change status"; the code was accepted, but the wait loop ran once more and failed
 - fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
 - chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
 - fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)

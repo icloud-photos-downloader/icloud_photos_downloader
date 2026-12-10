@@ -13,11 +13,11 @@ from vcr import VCR
 
 import pyicloud_ipd
 from foundation.core import constant
-from icloudpd.authentication import authenticator
+from icloudpd.authentication import authenticator, request_2fa_web
 from icloudpd.base import dummy_password_writter, keyring_password_reader
 from icloudpd.logger import setup_logger
 from icloudpd.mfa_provider import MFAProvider
-from icloudpd.status import StatusExchange
+from icloudpd.status import Status, StatusExchange
 from pyicloud_ipd.sms import parse_trusted_phone_numbers_payload
 from tests.helpers import path_from_project_root, recreate_path, run_cassette
 
@@ -562,3 +562,20 @@ class AuthenticationTestCase(TestCase):
 class _TrustedDevice(NamedTuple):
     id: int
     obfuscated_number: str
+
+
+def test_request_2fa_web_returns_after_valid_code() -> None:
+    status_exchange = StatusExchange()
+    icloud = mock.MagicMock()
+    icloud.trigger_push_notification.return_value = True
+    icloud.validate_2fa_code.return_value = True
+
+    # the user types the code into the web UI while the function waits
+    with mock.patch(
+        "icloudpd.authentication.time.sleep",
+        side_effect=lambda _: status_exchange.set_payload("123456"),
+    ):
+        request_2fa_web(icloud, mock.MagicMock(), status_exchange)
+
+    icloud.validate_2fa_code.assert_called_once_with("123456")
+    assert status_exchange.get_status() == Status.NO_INPUT_NEEDED

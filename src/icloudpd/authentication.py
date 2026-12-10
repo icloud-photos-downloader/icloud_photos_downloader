@@ -338,14 +338,16 @@ def request_2fa_web(
                 else:
                     raise PyiCloudFailedMFAException("Failed to chage status of invalid code")
             else:
-                status_exchange.replace_status(Status.CHECKING_MFA, Status.NO_INPUT_NEEDED)  # done
-
-                logger.info(
-                    "Great, you're all set up. The script can now be run without "
-                    "user interaction until 2FA expires.\n"
-                    "You can set up email notifications for when "
-                    "the two-factor authentication expires.\n"
-                    "(Use --help to view information about SMTP options.)"
-                )
+                if status_exchange.replace_status(
+                    Status.CHECKING_MFA, Status.NO_INPUT_NEEDED
+                ):  # done
+                    logger.info(
+                        "Great, you're all set up. The script can now be run without "
+                        "user interaction until 2FA expires.\n"
+                        "You can set up email notifications for when "
+                        "the two-factor authentication expires.\n"
+                        "(Use --help to view information about SMTP options.)"
+                    )
+                    return
         else:
             raise PyiCloudFailedMFAException("Failed to change status")
