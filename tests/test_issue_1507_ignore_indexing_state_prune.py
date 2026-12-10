@@ -53,7 +53,7 @@ def test_skips_pruning_with_warning_when_running(tmp_path: Path) -> None:
 
     assert exit_code == 0
     warn_messages = [call.args[0] for call in warn_mock.call_args_list]
-    assert "Skipping pruning: iCloud is still indexing the library" in warn_messages
+    assert "Skipping orphan pruning: iCloud is still indexing the library" in warn_messages
     assert (tmp_path / "removed.JPG").exists()
     assert (tmp_path / "new.JPG").exists()
     assert not (tmp_path / PruneSnapshot.quarantine).exists()
@@ -78,7 +78,37 @@ def test_runs_pruning_when_failed_on_missing_index(tmp_path: Path) -> None:
 
     assert exit_code == 0
     warn_messages = [call.args[0] for call in warn_mock.call_args_list]
-    assert "Skipping pruning: iCloud is still indexing the library" not in warn_messages
+    assert "Skipping orphan pruning: iCloud is still indexing the library" not in warn_messages
     assert not (tmp_path / "removed.JPG").exists()
+    assert (tmp_path / "new.JPG").exists()
+    assert list((tmp_path / PruneSnapshot.quarantine).glob("*/removed.JPG"))
+
+
+def test_later_normal_run_prunes_against_unchanged_baseline(tmp_path: Path) -> None:
+    download = downloader_for(tmp_path)
+    assert run_shared_download(tmp_path, library(photo("removed"), photo("kept")), download) == 0
+    snapshot_path = tmp_path / PruneSnapshot.filename
+    before = snapshot_path.read_bytes()
+
+    running_library = library(photo("kept"), photo("new"))
+    running_library.indexing_state_ignored = True
+    running_library.indexing_check_failed_on_missing_index = False
+    assert (
+        run_shared_download(
+            tmp_path,
+            running_library,
+            download,
+            extra=["--ignore-indexing-state"],
+        )
+        == 0
+    )
+    assert snapshot_path.read_bytes() == before
+    assert (tmp_path / "removed.JPG").exists()
+    assert (tmp_path / "new.JPG").exists()
+    assert not (tmp_path / PruneSnapshot.quarantine).exists()
+
+    assert run_shared_download(tmp_path, library(photo("kept"), photo("new")), download) == 0
+    assert not (tmp_path / "removed.JPG").exists()
+    assert (tmp_path / "kept.JPG").exists()
     assert (tmp_path / "new.JPG").exists()
     assert list((tmp_path / PruneSnapshot.quarantine).glob("*/removed.JPG"))
