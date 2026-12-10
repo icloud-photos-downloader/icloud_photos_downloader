@@ -586,7 +586,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
     - Lines for the `.MOV` of a Live Photo, for the RAW file of a pair or for an edited version never match, because the size is that of the original.
     - In a shared library the deletion applies to every participant.
 
-    Deleted assets go to *Recently Deleted* in iCloud and can be restored there for about 30 days. Combine with [`--dry-run`](dry-run-parameter) to see what would be deleted.
+    Deleted assets go to *Recently Deleted* in iCloud and can be restored there for about 30 days. Combine with [`--dry-run`](dry-run-parameter) to see what would be deleted. With `--dry-run`, a line that is not found but is up to 1 KiB larger than an asset with its name and date is also reported as a near match, typically a file that [`--set-exif-datetime`](set-exif-datetime-parameter) made larger; a near match is never deleted, so fix the size in the line.
 
     ```{versionadded} 1.35.0
     ```

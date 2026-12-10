@@ -407,6 +407,41 @@ class DeleteFromListTestCase(TestCase):
         real.assert_not_called()
         dry.assert_called_once()
 
+    def near_match_warnings(self, content: str, dry_run: bool = True) -> list[Any]:
+        logger = mock.Mock()
+        with (
+            mock.patch("icloudpd.base.delete_photo") as real,
+            mock.patch("icloudpd.base.delete_photo_dry_run") as dry,
+        ):
+            status = delete_from_list(
+                logger,
+                make_library(50),  # type: ignore[arg-type]
+                write_list(content),
+                50,
+                dry_run,
+                lambda asset: asset.filename,
+            )
+        self.assertEqual(status, 1)  # not found: a near match is never deleted
+        real.assert_not_called()
+        dry.assert_not_called()
+        return [call.args for call in logger.warning.call_args_list if "Near match" in call.args[0]]
+
+    def test_dry_run_reports_a_slightly_larger_line_as_near_match(self) -> None:
+        # IMG_0010.HEIC is 1010 bytes in iCloud; --set-exif-datetime made the download 116 bytes larger
+        hints = self.near_match_warnings(f"IMG_0010.HEIC\t1126\t{unix(10)}\n")
+        self.assertEqual([hint[1:] for hint in hints], [(1, "IMG_0010.HEIC", 1010, 116)])
+
+    def test_no_near_match_hint_when_it_does_not_fit(self) -> None:
+        for content, dry_run in (
+            (f"IMG_0010.HEIC\t1126\t{unix(10)}\n", False),  # only with --dry-run
+            (f"IMG_0010.HEIC\t1009\t{unix(10)}\n", True),  # smaller than in iCloud
+            (f"IMG_0010.HEIC\t{1010 + 1025}\t{unix(10)}\n", True),  # too much larger
+            (f"IMG_0010.HEIC\t1126\t{unix(20)}\n", True),  # another date
+            (f"IMG_0099.HEIC\t1126\t{unix(10)}\n", True),  # another name
+        ):
+            with self.subTest(content=content, dry_run=dry_run):
+                self.assertEqual(self.near_match_warnings(content, dry_run), [])
+
     def test_name_or_size_mismatch_deletes_nothing(self) -> None:
         # wrong size, and wrong name for an existing size
         for content in (

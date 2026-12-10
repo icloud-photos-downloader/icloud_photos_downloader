@@ -7,6 +7,7 @@
 - fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
 - fix: an `ATOMIC_ERROR` from iCloud during the indexing check now uses up one of the 15 attempts instead of ending the run; if every attempt ends that way, the run still stops with that error [#1387](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1387)
 - chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
+- feature: with `--dry-run`, a `--delete-list` line that is not found but is slightly larger than an asset with the same name and date is reported as a near match (for example a file that `--set-exif-datetime` changed); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 
 ## 1.36.0 (2026-12-09)
 

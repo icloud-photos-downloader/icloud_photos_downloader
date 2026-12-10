@@ -1347,6 +1347,9 @@ def delete_photo_dry_run(
 
 
 DELETE_LIST_DATE_TOLERANCE_SECONDS = 120
+# --set-exif-datetime makes a file about a hundred bytes larger; with --dry-run, a line that is larger than an
+# asset with its name and date by up to this much is reported as a near match (never deleted)
+DELETE_LIST_NEAR_MATCH_BYTES = 1024
 
 
 class DeleteEntry(NamedTuple):
@@ -1472,6 +1475,29 @@ def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
     return _entry_date_matches(entry, asset)
 
 
+def _log_near_matches(
+    logger: logging.Logger, entry: DeleteEntry, assets: Iterable[PhotoAsset]
+) -> None:
+    """A hint only: an asset with the line's name and date that is slightly smaller than the line, as the
+    original is when --set-exif-datetime changed the downloaded file. Matching is not relaxed for deletion."""
+    for asset in assets:
+        size = _asset_size(asset)
+        if (
+            size is not None
+            and 0 < entry.size - size <= DELETE_LIST_NEAR_MATCH_BYTES
+            and entry.key in _asset_names(asset)
+            and _entry_date_matches(entry, asset)
+        ):
+            logger.warning(
+                "Near match for line %d, not deleted: %s is %d bytes in iCloud, %d fewer than the line "
+                "(SIZE must be the size in iCloud; --set-exif-datetime makes downloaded files larger)",
+                entry.line,
+                asset.filename,
+                size,
+                entry.size - size,
+            )
+
+
 def _rank_date(
     album: PhotoAlbum, rank: int, cache: Dict[int, float | None] | None = None
 ) -> float | None:
@@ -1579,10 +1605,15 @@ def delete_from_list(
     unsized: Dict[
         str, PhotoAsset
     ] = {}  # damaged assets missing resOriginalRes whose name matches a line
+    named: Dict[
+        str, PhotoAsset
+    ] = {}  # with --dry-run, assets whose name matches a line (near-match hint)
 
     def consider(asset: PhotoAsset) -> None:
         names = _asset_names(asset)
         size = _asset_size(asset)
+        if dry_run and size is not None and any(name in wanted_names for name in names):
+            named[asset._asset_record["recordName"]] = asset
         if size is None:
             if any(name in wanted_names for name in names):
                 record_id = asset._asset_record["recordName"]
@@ -1699,6 +1730,8 @@ def delete_from_list(
         elif len(found) == 0 and not possible_damaged:
             logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
             not_found += 1
+            if dry_run:
+                _log_near_matches(logger, entry, named.values())
         else:
             if possible_damaged:
                 logger.warning(
