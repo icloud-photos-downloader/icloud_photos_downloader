@@ -747,7 +747,10 @@ code 2 without doing anything. The rejected combinations are listed with each op
     
 :   With [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter), assets marked as favorites in iCloud are kept in iCloud regardless of their age; only assets iCloud reports as not favorites are deleted. If iCloud does not report whether an asset is a favorite, the asset is kept and icloudpd logs a warning.
 
-    Without [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) this option has no effect, and icloudpd logs a warning at startup. It does not change [`--delete-after-download`](delete-after-download-parameter).
+    Without [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) this option has no effect, and icloudpd logs a warning at startup. It can't be combined with [`--delete-after-download`](delete-after-download-parameter), which would still delete favorites (exit code 2).
+
+    ```{versionadded} 1.37.0
+    ```
 
 (only-print-filenames-parameter)=
 `--only-print-filenames`

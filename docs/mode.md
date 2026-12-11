@@ -73,7 +73,7 @@ Download assets from iCloud that are not in local storage (same as Copy). Then d
 This mode is selected with the [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) parameter.
 
 - Deleting means the asset is moved to "Recently Deleted" in iCloud, the same as deleting it on your phone. It is removed from the whole library and from every album it is in, not only from the album given with [`--album`](album-parameter).
-- The age of an asset is calculated from its creation date (when it was taken, as reported by iCloud) in the local time zone. Assets younger than X days stay in iCloud. With `0`, every asset that is present locally is deleted from iCloud.
+- The age of an asset is calculated from its creation date (when it was taken, as reported by iCloud) in the local time zone. Assets younger than X days stay in iCloud. With `0`, every asset that is present locally is deleted from iCloud, except favorites when [`--keep-icloud-favorites`](keep-icloud-favorites-parameter) is given: favorites (and assets whose favorite state iCloud does not report) stay in iCloud regardless of age.
 - Deletion happens asset by asset while the download pass runs.
 
 Safety rules. An asset is only deleted from iCloud if:
@@ -116,6 +116,7 @@ icloudpd refuses to start and exits with code 2 when one configuration combines:
 - `--auto-delete` and `--keep-icloud-recent-days`
 - `--auto-delete` and `--delete-after-download`
 - `--keep-icloud-recent-days` and `--delete-after-download`
+- `--keep-icloud-favorites` and `--delete-after-download`
 - `--prune-orphans` and `--delete-after-download`, `--keep-icloud-recent-days` or `--only-print-filenames`, or `--prune-orphans` without `--library`
 - `--ignore-indexing-state` and `--auto-delete`, `--delete-after-download` or `--keep-icloud-recent-days`
 - `--watch-with-interval` and `--only-print-filenames`, `--list-albums`, `--list-libraries` or `--auth-only`

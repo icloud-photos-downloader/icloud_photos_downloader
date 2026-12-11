@@ -1009,6 +1009,18 @@ def cli() -> int:
         elif [
             user_ns
             for user_ns in user_nses
+            if user_ns.keep_icloud_favorites and user_ns.delete_after_download
+        ]:
+            # favorites would still be deleted; the exemption only applies to
+            # --keep-icloud-recent-days
+            print(
+                "--keep-icloud-favorites and --delete-after-download should not be used together in one configuration"
+            )
+            return 2
+
+        elif [
+            user_ns
+            for user_ns in user_nses
             if user_ns.keep_icloud_recent_days is not None and user_ns.auto_delete
         ]:
             # assets --keep-icloud-recent-days moves to Recently Deleted would be deleted locally too
