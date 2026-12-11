@@ -693,6 +693,11 @@ def load_auto_delete_manifest(
 def keep_icloud_recent_days_warnings(user_config: UserConfig) -> List[str]:
     """Options that leave assets in iCloud that --keep-icloud-recent-days would otherwise delete"""
     if user_config.keep_icloud_recent_days is None:
+        if user_config.keep_icloud_favorites:
+            return [
+                "--keep-icloud-favorites is used without --keep-icloud-recent-days: it only "
+                "exempts favorites from --keep-icloud-recent-days deletion, so it has no effect"
+            ]
         return []
     warnings = []
     if user_config.recent is not None:
@@ -2126,6 +2131,36 @@ def core_single_run(
                                             "Skipping deletion of %s as it is within the keep_icloud_recent_days period (%d days old)",
                                             debug_filename,
                                             age_days,
+                                        )
+                                    elif (
+                                        user_config.keep_icloud_favorites
+                                        and item.is_favorite is True
+                                    ):
+                                        logger.debug(
+                                            "Skipping deletion of %s as it is a favorite",
+                                            build_filename_with_policies(
+                                                user_config.file_match_policy,
+                                                build_filename_cleaner(
+                                                    user_config.keep_unicode_in_filenames
+                                                ),
+                                                item,
+                                            ),
+                                        )
+                                    elif (
+                                        user_config.keep_icloud_favorites
+                                        and item.is_favorite is None
+                                    ):
+                                        # unknown is not "not a favorite"; stay conservative
+                                        logger.warning(
+                                            "Not deleting %s from iCloud: it is not known "
+                                            "whether it is a favorite",
+                                            build_filename_with_policies(
+                                                user_config.file_match_policy,
+                                                build_filename_cleaner(
+                                                    user_config.keep_unicode_in_filenames
+                                                ),
+                                                item,
+                                            ),
                                         )
                                     elif _keep_live_photo_without_video(logger, user_config, item):
                                         pass

@@ -1198,6 +1198,17 @@ class PhotoAsset:
         return self._asset_datetime is not None
 
     @property
+    def is_favorite(self) -> bool | None:
+        """True/False when iCloud reports isFavorite as 1/0, None when it is missing or
+        unusable, so callers that delete can stay conservative about the unknown case"""
+        value = self._asset_record.get("fields", {}).get("isFavorite", {}).get("value")
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+        return None
+
+    @property
     def added_date(self) -> datetime:
         dt = datetime.fromtimestamp(
             self._asset_record["fields"]["addedDate"]["value"] / 1000.0, tz=pytz.utc
