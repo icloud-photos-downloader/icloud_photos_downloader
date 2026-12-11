@@ -1439,18 +1439,24 @@ def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry
     return entries
 
 
-def _asset_names(asset: PhotoAsset) -> set[str]:
+def _asset_names(asset: PhotoAsset, line_size: int | None = None) -> set[str]:
     """The names an asset can have on disk: plain, with the id suffix of `--file-match-policy name-id7`
     (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them),
-    or with its own size as suffix, as `name-size-dedup-with-suffix` names a second photo with the same name."""
+    or with its own size as suffix, as `name-size-dedup-with-suffix` names a second photo with the same name.
+
+    An asset without a size (no resOriginalRes) may be the one a suffixed line means, so it also gets
+    `line_size` as suffix: that makes the line ambiguous instead of deleting another asset."""
     plain = asset.filename
     id7 = apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
     names = [plain, id7]
     size = _asset_size(asset)
-    if size is not None:
-        # `--file-match-policy name-size-dedup-with-suffix` names the second photo with the same
-        # name NAME-<size>.EXT; only the asset's own size is accepted as that suffix
-        names.append(f"-{size}.".join(plain.rsplit(".", 1)))
+    suffix = line_size if size is None else size
+    if suffix is not None:
+        # only the asset's own size is accepted as suffix; the download cleans the name first (Windows)
+        names += [
+            add_size_suffix(plain, suffix),
+            add_size_suffix(clean_windows_filename(plain), suffix),
+        ]
     # On Windows the name on disk has reserved-name cleaning applied, but a
     # --delete-list line may carry the raw iCloud name (CON.HEIC), so match
     # both; off Windows the cleaned names equal the raw ones
@@ -1581,7 +1587,6 @@ def delete_from_list(
 
     album = library_object.all
     wanted = {(entry.key, entry.size) for entry in entries}
-    wanted_names = {entry.key for entry in entries}
     seen: Dict[str, PhotoAsset] = {}  # matching assets by unique CPLAsset recordName
     unsized: Dict[
         str, PhotoAsset
@@ -1591,7 +1596,7 @@ def delete_from_list(
         names = _asset_names(asset)
         size = _asset_size(asset)
         if size is None:
-            if any(name in wanted_names for name in names):
+            if any(key in _asset_names(asset, line_size) for key, line_size in wanted):
                 record_id = asset._asset_record["recordName"]
                 if record_id not in unsized:
                     logger.warning(
@@ -1666,7 +1671,7 @@ def delete_from_list(
         possible_damaged = [
             asset
             for asset in unsized.values()
-            if entry.key in _asset_names(asset)
+            if entry.key in _asset_names(asset, entry.size)
             and (_entry_date_matches(entry, asset) or not asset.has_asset_date)
         ]
         described = f"{entry.name} {entry.size}" + (

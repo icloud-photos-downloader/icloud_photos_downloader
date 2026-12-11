@@ -446,6 +446,30 @@ class DeleteFromListTestCase(TestCase):
         real.assert_called_once()
         self.assertEqual(real.call_args.args[2].id, "id10")
 
+    def test_matches_size_suffixed_names_without_an_extension(self) -> None:
+        # a name without a dot gets the size at the end: IMG_0001 becomes IMG_0001-100
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(FakeAlbum([FakeAsset("a", "IMG_0001", 100, date)]))
+        status, real, _ = self.run_delete(library, f"IMG_0001-100\t100\t{int(date.timestamp())}\n")
+        self.assertEqual(status, 0)
+        self.assertEqual(real.call_args.args[2].id, "a")
+
+    def test_an_asset_really_named_like_a_suffixed_name_makes_the_line_ambiguous(self) -> None:
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(
+            FakeAlbum(
+                [FakeAsset("a", "IMG.JPG", 100, date), FakeAsset("b", "IMG-100.JPG", 100, date)]
+            )
+        )
+        status, real, logger = self.run_with_logger(
+            library, f"IMG-100.JPG\t100\t{int(date.timestamp())}\n"
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertTrue(
+            any(c.args[0].startswith("Ambiguous,") for c in logger.warning.call_args_list)
+        )
+
     def test_size_suffix_of_another_size_deletes_nothing(self) -> None:
         # two photos named IMG.JPG; each suffix belongs to the other one's size
         date = BASE + datetime.timedelta(hours=1)
@@ -637,7 +661,12 @@ class DeleteFromListTestCase(TestCase):
             },
         )
         library = FakeLibrary(FakeAlbum([damaged, valid]))  # type: ignore[list-item]
-        status, real, logger = self.run_with_logger(library, f"IMG_SAME.HEIC\t4096\t{unix(5)}\n")
+        for line in ("IMG_SAME.HEIC", "IMG_SAME-4096.HEIC"):  # the suffixed name too
+            with self.subTest(line=line):
+                self.check_damaged_makes_ambiguous(library, line)
+
+    def check_damaged_makes_ambiguous(self, library: FakeLibrary, name: str) -> None:
+        status, real, logger = self.run_with_logger(library, f"{name}\t4096\t{unix(5)}\n")
         self.assertEqual(status, 1)
         real.assert_not_called()
         self.assertTrue(
