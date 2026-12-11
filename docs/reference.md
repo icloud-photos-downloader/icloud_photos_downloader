@@ -702,6 +702,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     Can't be combined with [`--auto-delete`](auto-delete-parameter),
     [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter),
+    [`--keep-icloud-favorites`](keep-icloud-favorites-parameter),
     [`--prune-orphans`](prune-orphans-parameter) or
     [`--ignore-indexing-state`](ignore-indexing-state-parameter) (exit code 2).
 

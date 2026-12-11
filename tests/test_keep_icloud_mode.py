@@ -478,6 +478,7 @@ class KeepICloudModeTestCases(TestCase):
         extra_params: List[str],
         files_to_download: List[Tuple[str, str]] | None = None,
         skip_live_photos: bool = False,
+        keep_days: int = 0,
     ) -> Tuple[str, Any]:
         with mock.patch("datetime.datetime", wraps=datetime.datetime) as dt_mock:
             mock_now = datetime.datetime(2018, 7, 31, tzinfo=datetime.UTC)
@@ -502,7 +503,7 @@ class KeepICloudModeTestCases(TestCase):
                     "--threads-num",
                     "1",
                     "--keep-icloud-recent-days",
-                    "0",
+                    str(keep_days),
                     *extra_params,
                 ],
             )
@@ -771,6 +772,27 @@ class KeepICloudModeTestCases(TestCase):
             "Not deleting IMG_7408.JPG from iCloud: it is not known whether it is a favorite",
             result.output,
         )
+        self.assertIn("Deleted IMG_7407.JPG in iCloud", result.output)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_keep_icloud_favorites_older_than_keep_days(self) -> None:
+        """A favorite older than --keep-icloud-recent-days X (X > 0) is still kept"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        with mock.patch.object(PhotoAsset, "__init__", self._init_with_favorites()):
+            # the helper runs 10 days after 2018-07-31, so every asset is
+            # older than the 5-day period and would be deleted without the
+            # favorites exemption
+            _, result = self._run_keep_recent_days_0(
+                base_dir, LIVE_PHOTOS_ON_DISK, ["--keep-icloud-favorites"], keep_days=5
+            )
+        self.assertNotIn(
+            "Skipping deletion of IMG_7409.JPG as it is within the "
+            "keep_icloud_recent_days period",
+            result.output,
+        )
+        self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
+        self.assertIn("Skipping deletion of IMG_7409.JPG as it is a favorite", result.output)
+        self.assertNotIn("Deleted IMG_7408.JPG in iCloud", result.output)
         self.assertIn("Deleted IMG_7407.JPG in iCloud", result.output)
         self.assertEqual(result.exit_code, 0)
 

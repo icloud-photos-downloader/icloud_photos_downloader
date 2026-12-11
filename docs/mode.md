@@ -10,7 +10,7 @@ Added `--delete-after-download` parameter
 |------|--------|-----------------|-------|------|
 | Copy | (default) | Nothing | - | - |
 | Sync | [`--auto-delete`](auto-delete-parameter) | Unchanged, tracked files of assets absent from two complete scans and in iCloud's "Recently Deleted" album | Local | After a complete, unfiltered scan |
-| Move | [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) | Assets that are present locally and at least X days old | iCloud (moved to "Recently Deleted") | During the download pass, asset by asset |
+| Move | [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) | Assets that are present locally and at least X days old, except favorites with [`--keep-icloud-favorites`](keep-icloud-favorites-parameter) | iCloud (moved to "Recently Deleted") | During the download pass, asset by asset |
 
 Sync and Move can't be combined: Sync would delete the local copies of the assets Move moves to "Recently Deleted".
 
@@ -80,6 +80,7 @@ Safety rules. An asset is only deleted from iCloud if:
 
 - every file that was requested for it is present locally, after downloading or because it was already there. This includes the video of a Live Photo and every size given with [`--size`](size-parameter). If a size requested with [`--force-size`](force-size-parameter) doesn't exist, or the requested [`--live-photo-size`](live-photo-size-parameter) doesn't exist, the asset is kept;
 - iCloud reports a creation date for it. Assets without one are kept, with a warning;
+- with [`--keep-icloud-favorites`](keep-icloud-favorites-parameter), iCloud reports it is not a favorite. Favorites, and assets whose favorite state iCloud does not report, stay in iCloud regardless of age;
 - it is not excluded by filters such as [`--skip-videos`](skip-videos-parameter), [`--skip-photos`](skip-photos-parameter), [`--skip-created-before`](skip-created-before-parameter) or [`--skip-created-after`](skip-created-after-parameter);
 - the run looks at it. With [`--recent`](recent-parameter) or [`--until-found`](until-found-parameter) the run stops early, and the remaining assets stay in iCloud. icloudpd logs a warning at startup for these combinations;
 - the run is not using [`--only-print-filenames`](only-print-filenames-parameter), which never deletes anything.
