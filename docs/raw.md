@@ -47,6 +47,6 @@ For a RAW+JPEG asset named `IMG_1234` in iCloud:
 | JPEG only | `--align-raw alternative` | `IMG_1234.JPG` |
 | Both | `--size original --size alternative` | `IMG_1234.CR2`, `IMG_1234.JPG` |
 
-The extension of each file follows its file type (here a Canon CR2), so the two files of a pair normally get different names. An `-alternative` suffix is only added when both would get the same name.
+The extension of each file follows its file type (here a Canon CR2), so the two files of a pair normally get different names. An `-alternative` suffix is only added when both would get the same name, or when iCloud doesn't list the original (yet).
 
 Assets without an `alternative` representation are downloaded as `original` in all three recipes, see [Fallback Logic](size).
