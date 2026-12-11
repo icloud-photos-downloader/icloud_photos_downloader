@@ -148,9 +148,11 @@ def test_names_with_an_extension_stay_the_same(tmp_path: Path) -> None:
 def test_inspect_and_print_use_the_same_name(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run(tmp_path, live_photo("IMG_1", 100, 1000))
     second = live_photo("IMG_1", 200, 2000)
+    # --prune-orphans-adopt-existing needs the suffixed name also when the first photo isn't there
+    assert str(tmp_path / "IMG_1-2000") in run(tmp_path, second, inspect_only=True).expected_paths
 
+    run(tmp_path, live_photo("IMG_1", 100, 1000))
     inspected = run(tmp_path, second, inspect_only=True)
     assert str(tmp_path / "IMG_1-2000") in inspected.expected_paths
 
