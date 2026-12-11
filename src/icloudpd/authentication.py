@@ -347,5 +347,6 @@ def request_2fa_web(
                     "the two-factor authentication expires.\n"
                     "(Use --help to view information about SMTP options.)"
                 )
+                return
         else:
             raise PyiCloudFailedMFAException("Failed to change status")

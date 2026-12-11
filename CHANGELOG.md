@@ -8,6 +8,7 @@
 - fix: an asset that iCloud lists without an original version (damaged or never fully uploaded) is now logged and skipped with `--size adjusted`, `--size alternative`, `--size medium` and `--size thumb` too, instead of raising `KeyError` and dumping `icloudpd-photo-error.json` when the requested size was missing as well; `--size original` already skipped it, and an adjusted or alternative version that does exist is now kept instead of raising `KeyError` when the original is missing
 - fix: an `ATOMIC_ERROR` from iCloud during the indexing check now uses up one of the 15 attempts instead of ending the run; if every attempt ends that way, the run still stops with that error [#1387](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1387)
 - chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
+- fix: a correct two-factor code entered in the web UI (`--mfa-provider webui`) no longer ends with a "Failed to change status" error and a second sign-in
 
 ## 1.36.0 (2026-12-09)
 
