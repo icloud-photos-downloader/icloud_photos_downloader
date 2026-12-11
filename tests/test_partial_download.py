@@ -420,4 +420,3 @@ class PartialDownloadTestCase(TestCase):
             logs.output[1],
         )
         self.assertFalse(os.path.exists(self.download_path))
-
