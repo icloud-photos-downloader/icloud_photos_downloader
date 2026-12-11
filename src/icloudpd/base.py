@@ -1484,23 +1484,39 @@ def _log_near_matches(
     logger: logging.Logger, entry: DeleteEntry, assets: Iterable[PhotoAsset]
 ) -> None:
     """A hint only: an asset with the line's name and date that is slightly smaller than the line, as the
-    original is when --set-exif-datetime changed the downloaded file. Matching is not relaxed for deletion."""
-    for asset in assets:
-        size = _asset_size(asset)
-        if (
-            size is not None
-            and 0 < entry.size - size <= DELETE_LIST_NEAR_MATCH_BYTES
-            and entry.key in _asset_names(asset)
-            and _entry_date_matches(entry, asset)
-        ):
-            logger.warning(
-                "Near match for line %d, not deleted: %s is %d bytes in iCloud, %d fewer than the line "
-                "(SIZE must be the size in iCloud; --set-exif-datetime makes downloaded files larger)",
-                entry.line,
-                asset.filename,
-                size,
-                entry.size - size,
-            )
+    original is when --set-exif-datetime changed the downloaded file. Matching is not relaxed for deletion.
+
+    Only for lines with a date (without one, any photo with that name would fit), and when several assets
+    fit it says so instead of suggesting one size."""
+    if entry.timestamp is None:
+        return
+    near = [
+        asset
+        for asset in assets
+        if (size := _asset_size(asset)) is not None
+        and 0 < entry.size - size <= DELETE_LIST_NEAR_MATCH_BYTES
+        and entry.key in _asset_names(asset)
+        and _entry_date_matches(entry, asset)
+    ]
+    if len(near) == 1:
+        size = _asset_size(near[0])
+        assert size is not None
+        logger.warning(
+            "Near match for line %d, not deleted: %s is %d bytes in iCloud, %d fewer than the line "
+            "(SIZE must be the size in iCloud; --set-exif-datetime makes downloaded files larger)",
+            entry.line,
+            near[0].filename,
+            size,
+            entry.size - size,
+        )
+    elif near:
+        logger.warning(
+            "Near match for line %d is ambiguous, not deleted: %d assets in iCloud with this name and date "
+            "are slightly smaller than the line (%s bytes); it can't tell which one is meant",
+            entry.line,
+            len(near),
+            ", ".join(str(_asset_size(asset)) for asset in near),
+        )
 
 
 def _rank_date(

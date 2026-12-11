@@ -407,7 +407,13 @@ class DeleteFromListTestCase(TestCase):
         real.assert_not_called()
         dry.assert_called_once()
 
-    def near_match_warnings(self, content: str, dry_run: bool = True) -> list[Any]:
+    def near_match_warnings(
+        self,
+        content: str,
+        dry_run: bool = True,
+        library: FakeLibrary | None = None,
+        allow_undated: bool = False,
+    ) -> list[Any]:
         logger = mock.Mock()
         with (
             mock.patch("icloudpd.base.delete_photo") as real,
@@ -415,11 +421,12 @@ class DeleteFromListTestCase(TestCase):
         ):
             status = delete_from_list(
                 logger,
-                make_library(50),  # type: ignore[arg-type]
+                library or make_library(50),  # type: ignore[arg-type]
                 write_list(content),
                 50,
                 dry_run,
                 lambda asset: asset.filename,
+                allow_undated,
             )
         self.assertEqual(status, 1)  # not found: a near match is never deleted
         real.assert_not_called()
@@ -430,6 +437,25 @@ class DeleteFromListTestCase(TestCase):
         # IMG_0010.HEIC is 1010 bytes in iCloud; --set-exif-datetime made the download 116 bytes larger
         hints = self.near_match_warnings(f"IMG_0010.HEIC\t1126\t{unix(10)}\n")
         self.assertEqual([hint[1:] for hint in hints], [(1, "IMG_0010.HEIC", 1010, 116)])
+
+    def test_no_near_match_hint_for_a_line_without_a_date(self) -> None:
+        # without a date any IMG_0010.HEIC would fit, of any year
+        self.assertEqual(self.near_match_warnings("IMG_0010.HEIC\t1126\n", allow_undated=True), [])
+
+    def test_several_near_matches_are_reported_as_ambiguous(self) -> None:
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(
+            FakeAlbum(
+                [FakeAsset("a", "IMG.JPG", 1000, date), FakeAsset("b", "IMG.JPG", 1050, date)]
+            )
+        )
+        hints = self.near_match_warnings(
+            f"IMG.JPG\t1100\t{int(date.timestamp())}\n", library=library
+        )
+        self.assertEqual(len(hints), 1)
+        self.assertIn("ambiguous", hints[0][0])
+        self.assertEqual(hints[0][1:3], (1, 2))
+        self.assertEqual(sorted(hints[0][3].split(", ")), ["1000", "1050"])
 
     def test_no_near_match_hint_when_it_does_not_fit(self) -> None:
         for content, dry_run in (
