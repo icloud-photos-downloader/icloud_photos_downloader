@@ -975,6 +975,53 @@ class DownloadPhotoTestCase(TestCase):
 
                 assert result.exit_code == 0
 
+    def test_skip_asset_without_original_adjusted_size(self) -> None:
+        """Same asset as test_skip_asset_without_original, but with
+        --size adjusted: the missing adjusted size falls back to an
+        original that is not there either, so it is logged and skipped
+        instead of dumping icloudpd-photo-error.json on a KeyError"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+
+        with mock.patch("icloudpd.download.download_media") as dp_patched:
+            dp_patched.return_value = True
+
+            with mock.patch.object(PhotoAsset, "versions", new_callable=PropertyMock) as pa:
+                pa.return_value = {
+                    AssetVersionSize.MEDIUM: {"filename": "IMG_1.JPG"},
+                }
+
+                data_dir, result = run_icloudpd_test(
+                    self.assertEqual,
+                    self.root_path,
+                    base_dir,
+                    "listing_photos.yml",
+                    [],
+                    [],
+                    [
+                        "--username",
+                        "jdoe@gmail.com",
+                        "--password",
+                        "password1",
+                        "--size",
+                        "adjusted",
+                        "--recent",
+                        "1",
+                        "--no-progress-bar",
+                        "--threads-num",
+                        "1",
+                    ],
+                )
+
+                self.assertIn(
+                    "original size does not exist for IMG_7409.JPG. Skipping...",
+                    result.output,
+                )
+                self.assertNotIn("KeyError", result.output)
+                self.assertIn("All photos and videos have been downloaded", result.output)
+                dp_patched.assert_not_called()
+
+                assert result.exit_code == 0
+
     def test_download_two_sizes_with_force_size(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
         with mock.patch("icloudpd.download.download_media") as dp_patched:
