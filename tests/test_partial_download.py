@@ -18,7 +18,7 @@ from unittest import TestCase, mock
 from requests import Response
 from urllib3.exceptions import ProtocolError
 
-from icloudpd.download import download_media
+from icloudpd.download import download_media, download_response_to_path
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.exceptions import PyiCloudConnectionErrorException
 from pyicloud_ipd.version_size import AssetVersionSize
@@ -378,3 +378,37 @@ class PartialDownloadTestCase(TestCase):
             logs.output[1],
         )
         self.assertFalse(os.path.exists(self.download_path))
+
+
+class DownloadChunkSizeTestCase(TestCase):
+    """Downloads are read in large chunks, not 1 KiB at a time"""
+
+    def test_response_is_read_in_128_kib_chunks(self) -> None:
+        chunk_sizes: List[int] = []
+
+        class RecordingResponse:
+            headers: dict[str, str] = {}
+
+            def iter_content(self, chunk_size: int = 1) -> Iterator[bytes]:
+                chunk_sizes.append(chunk_size)
+                yield b"ab"
+                yield b""
+                yield b"cd"
+
+        directory = tempfile.mkdtemp()
+        temp_path = os.path.join(directory, "IMG_0001.MOV.part")
+        download_path = os.path.join(directory, "IMG_0001.MOV")
+        created = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+
+        self.assertTrue(
+            download_response_to_path(
+                RecordingResponse(),  # type: ignore[arg-type]
+                temp_path,
+                False,
+                download_path,
+                created,
+            )
+        )
+        self.assertEqual([128 * 1024], chunk_sizes)
+        with open(download_path, "rb") as file:
+            self.assertEqual(b"abcd", file.read())

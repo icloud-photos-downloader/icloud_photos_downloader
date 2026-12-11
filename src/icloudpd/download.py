@@ -118,7 +118,7 @@ def download_response_to_path(
     Raises DownloadSizeMismatchError when the finished file doesn't have the expected size:
     the file is removed instead of saved, so later runs don't skip a broken file."""
     with open(temp_download_path, ("ab" if append_mode else "wb")) as file_obj:
-        for chunk in response.iter_content(chunk_size=1024):
+        for chunk in response.iter_content(chunk_size=128 * 1024):
             if chunk:
                 file_obj.write(chunk)
     total_size = content_range_total(response)
