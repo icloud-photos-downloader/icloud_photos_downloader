@@ -130,7 +130,9 @@ class Issue1387IgnoreIndexingStateTest(TestCase):
         malformed: List[Dict[str, Any]] = [
             {"records": []},
             {"records": [{"recordType": "CheckIndexingState", "fields": {}}]},
-            {"serverErrorCode": "ATOMIC_ERROR", "reason": "Atomic failure"},
+            # without a reason the session returns the body; with one it raises, which is
+            # retried (test_issue_1387_atomic_error.py)
+            {"serverErrorCode": "ATOMIC_ERROR"},
         ]
         for answer in malformed:
             with self.subTest(answer=answer):

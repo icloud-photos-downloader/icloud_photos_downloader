@@ -23,6 +23,7 @@ from pyicloud_ipd.asset_version import (
     add_suffix_to_filename,
 )
 from pyicloud_ipd.exceptions import (
+    PyiCloudAPIResponseException,
     PyiCloudServiceNotActivatedException,
 )
 from pyicloud_ipd.file_match import FileMatchPolicy
@@ -113,6 +114,8 @@ logger = logging.getLogger(__name__)
 
 INDEXING_STATE_ATTEMPTS = 15
 INDEXING_STATE_RETRY_DELAY_SECONDS = 4
+# iCloud sometimes answers a single indexing check with this error instead of a state (#1387)
+ATOMIC_ERROR = "ATOMIC_ERROR"
 
 # iCloud can answer FAILED with errors like "CKCloudDBException:No index with requested name:
 # CPLContainerRelationNotHiddenOrDeletedByAddedDate" (several joined with ", ") when its indexing
@@ -366,8 +369,29 @@ class PhotoLibrary:
         # FINISHED only on some calls, so re-check before giving up (#1387)
         all_running = True
         all_ignorable = True
+        answers = 0
         for attempt in range(1, INDEXING_STATE_ATTEMPTS + 1):
-            request = self.session.post(url, data=json_data, headers={"Content-type": "text/plain"})
+            last = attempt == INDEXING_STATE_ATTEMPTS
+            try:
+                request = self.session.post(
+                    url, data=json_data, headers={"Content-type": "text/plain"}
+                )
+            except PyiCloudAPIResponseException as api_error:
+                # says nothing about the library, so it only uses up the attempt; any other
+                # error, and no state on any attempt, still ends the run
+                if api_error.code != ATOMIC_ERROR or (last and answers == 0):
+                    raise
+                logger.warning(
+                    "Library indexing check failed with %s (attempt %d/%d)%s",
+                    api_error,
+                    attempt,
+                    INDEXING_STATE_ATTEMPTS,
+                    "" if last else f", retrying in {INDEXING_STATE_RETRY_DELAY_SECONDS}s",
+                )
+                if not last:
+                    time.sleep(INDEXING_STATE_RETRY_DELAY_SECONDS)
+                continue
+            answers += 1
             response = request.json()
             record = response["records"][0]
             indexing_state = record["fields"]["state"]["value"]
@@ -380,7 +404,6 @@ class PhotoLibrary:
             if not (running or is_failed_on_missing_index(record)):
                 all_ignorable = False
             error = indexing_state_error(record)
-            last = attempt == INDEXING_STATE_ATTEMPTS
             logger.debug(
                 "Library indexing state is %s%s (attempt %d/%d)%s",
                 indexing_state,
@@ -396,22 +419,27 @@ class PhotoLibrary:
             # FAILED because its indexing job asks for a CPLContainerRelation* index the library
             # doesn't have (#1361); continue only on request, and only when every answer was
             # one of those records
+            checks = (
+                f"all {INDEXING_STATE_ATTEMPTS} checks"
+                if answers == INDEXING_STATE_ATTEMPTS
+                else f"every check that returned a state, {answers} of {INDEXING_STATE_ATTEMPTS}"
+            )
             if self.ignore_indexing_state and all_ignorable:
                 if all_running:
                     logger.warning(
-                        "Library %s is still reported as indexing (RUNNING on all %d checks), "
+                        "Library %s is still reported as indexing (RUNNING on %s), "
                         "continuing because of --ignore-indexing-state; "
                         "the listing may be incomplete",
                         self.zone_id.get("zoneName"),
-                        INDEXING_STATE_ATTEMPTS,
+                        checks,
                     )
                 else:
                     logger.warning(
                         "Library %s: iCloud's indexing check keeps failing on a missing "
                         "CPLContainerRelation index, which the listing doesn't use (FAILED or "
-                        "RUNNING on all %d checks); continuing because of --ignore-indexing-state",
+                        "RUNNING on %s); continuing because of --ignore-indexing-state",
                         self.zone_id.get("zoneName"),
-                        INDEXING_STATE_ATTEMPTS,
+                        checks,
                     )
                     self.indexing_check_failed_on_missing_index = True
                 self.indexing_state_ignored = True
