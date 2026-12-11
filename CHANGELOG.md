@@ -12,7 +12,7 @@
 - docs: `SIZE` in a `--delete-list` line is the size of the original in iCloud; a file changed by `--set-exif-datetime` is larger and does not match [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - fix: when two Live Photos have the same name without an extension in iCloud, the video of the second one is now saved too, with its size in the name; it used to be skipped as already downloaded, so `--delete-after-download` and `--keep-icloud-recent-days` could delete it from iCloud without a local copy. With a dot in a folder name (`my.photos`), it was saved in a new folder next to it (`my-123.photos`); videos already saved there stay there
 - chore: pull requests that change signing in, downloading, file names, deleting or pruning now need to show a test with a real iCloud account, or say why it can't be tested
-- feature: with `--dry-run`, a `--delete-list` line that is not found but is slightly larger than an asset with the same name and date is reported as a near match (for example a file that `--set-exif-datetime` changed); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
+- feature: with `--dry-run`, a `--delete-list` line for a JPEG that is not found but is slightly larger than a photo with the same name and date names that photo and its size in iCloud, as a hint to check (it may be the same photo changed by `--set-exif-datetime`, or a different one); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 
 ## 1.36.0 (2026-12-09)
 

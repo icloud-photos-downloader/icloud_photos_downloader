@@ -587,7 +587,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
     - In a shared library the deletion applies to every participant.
     - A downloaded file is not always the same size as the original in iCloud: [`--set-exif-datetime`](set-exif-datetime-parameter) writes a date into photos that have none, which makes the file a little larger. A line with the size of such a file does not match; take `SIZE` from iCloud, or from the file before `icloudpd` changed it.
 
-    Deleted assets go to *Recently Deleted* in iCloud and can be restored there for about 30 days. Combine with [`--dry-run`](dry-run-parameter) to see what would be deleted. With `--dry-run`, a line that is not found but is up to 1 KiB larger than an asset with its name and date is also reported as a near match, typically a file that [`--set-exif-datetime`](set-exif-datetime-parameter) made larger; a near match is never deleted, so fix the size in the line. Only lines with a `DATE` get this hint, and when several assets fit, it says the line is ambiguous instead of naming one.
+    Deleted assets go to *Recently Deleted* in iCloud and can be restored there for about 30 days. Combine with [`--dry-run`](dry-run-parameter) to see what would be deleted. With `--dry-run`, a line for a JPEG that is not found but is up to 1 KiB larger than a photo with its name and date also names that photo and its size in iCloud. It may be the same photo, which [`--set-exif-datetime`](set-exif-datetime-parameter) made larger when it was downloaded, or a different one; check it in iCloud before you change `SIZE` in the line. It is never deleted. Only lines with a `DATE` get this hint, and when several photos fit, it says so instead of naming one.
 
     ```{versionadded} 1.35.0
     ```
