@@ -11,6 +11,7 @@
 - fix: a correct two-factor code entered in the web UI (`--mfa-provider webui`) no longer ends with a "Failed to change status" error and a second sign-in
 - docs: `SIZE` in a `--delete-list` line is the size of the original in iCloud; a file changed by `--set-exif-datetime` is larger and does not match [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - fix: when two Live Photos have the same name without an extension in iCloud, the video of the second one is now saved too, with its size in the name; it used to be skipped as already downloaded, so `--delete-after-download` and `--keep-icloud-recent-days` could delete it from iCloud without a local copy. With a dot in a folder name (`my.photos`), it was saved in a new folder next to it (`my-123.photos`); videos already saved there stay there
+- fix: the sign-in requests and responses in the debug log no longer show the Apple ID, iCloud email aliases, two-factor codes, device names and some cookies and tokens. Other log lines, such as `Processing user`, still show the username
 
 ## 1.36.0 (2026-12-09)
 
