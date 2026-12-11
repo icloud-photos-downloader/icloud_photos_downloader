@@ -18,7 +18,7 @@ from unittest import TestCase, mock
 from requests import Response
 from urllib3.exceptions import ProtocolError
 
-from icloudpd.download import download_media, download_response_to_path
+from icloudpd.download import download_media
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.exceptions import PyiCloudConnectionErrorException
 from pyicloud_ipd.version_size import AssetVersionSize
@@ -53,6 +53,28 @@ def dropped_response(start: int, end: int, total: int = len(CONTENT)) -> Respons
     response = partial_response(start, total, total)
     response.raw = DroppedStream(CONTENT[start:end])
     return response
+
+
+class ChunkedDroppedStream:
+    """A body that loses the connection after some bytes have arrived
+
+    Only complete chunks are delivered: the chunk that was still arriving when
+    the connection dropped is lost, as it is with urllib3, so how much of the
+    file survives in the partial file depends on the chunk size asked for.
+    """
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def stream(self, chunk_size: int, decode_content: bool) -> Iterator[bytes]:
+        offset = 0
+        while offset + chunk_size <= len(self.data):
+            yield self.data[offset : offset + chunk_size]
+            offset += chunk_size
+        raise ProtocolError("Connection broken: IncompleteRead")
+
+    def close(self) -> None:
+        pass
 
 
 class PartialDownloadTestCase(TestCase):
@@ -148,6 +170,26 @@ class PartialDownloadTestCase(TestCase):
         with open(self.download_path, "rb") as file:
             self.assertEqual(CONTENT, file.read())
         self.assertEqual([0, 40], self.starts())
+
+    def test_connection_dropping_after_100_kib_still_resumes(self) -> None:
+        """The chunk in flight when the connection drops is lost, so the chunks
+        must stay small enough that a drop after 100 KiB still leaves a partial
+        file to resume from instead of starting over (or being skipped)"""
+        content = bytes(range(256)) * 800
+        dropped = Response()
+        dropped.status_code = 200
+        dropped.headers["Content-Range"] = f"bytes 0-{len(content) - 1}/{len(content)}"
+        dropped.raw = ChunkedDroppedStream(content[: 100 * 1024])
+        resumed_from = 96 * 1024
+        rest = Response()
+        rest.status_code = 200
+        rest.headers["Content-Range"] = f"bytes {resumed_from}-{len(content) - 1}/{len(content)}"
+        rest.raw = io.BytesIO(content[resumed_from:])
+        self.assertTrue(self.download([dropped, rest], icloud_size=len(content)))
+        with open(self.download_path, "rb") as file:
+            self.assertEqual(content, file.read())
+        self.assertEqual([0, resumed_from], self.starts())
+        self.assertEqual([], self.part_files())
 
     def test_dropped_connection_without_data_keeps_the_partial_file(self) -> None:
         with self.assertLogs(self.logger, level="ERROR") as logs:
@@ -379,36 +421,3 @@ class PartialDownloadTestCase(TestCase):
         )
         self.assertFalse(os.path.exists(self.download_path))
 
-
-class DownloadChunkSizeTestCase(TestCase):
-    """Downloads are read in large chunks, not 1 KiB at a time"""
-
-    def test_response_is_read_in_128_kib_chunks(self) -> None:
-        chunk_sizes: List[int] = []
-
-        class RecordingResponse:
-            headers: dict[str, str] = {}
-
-            def iter_content(self, chunk_size: int = 1) -> Iterator[bytes]:
-                chunk_sizes.append(chunk_size)
-                yield b"ab"
-                yield b""
-                yield b"cd"
-
-        directory = tempfile.mkdtemp()
-        temp_path = os.path.join(directory, "IMG_0001.MOV.part")
-        download_path = os.path.join(directory, "IMG_0001.MOV")
-        created = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-
-        self.assertTrue(
-            download_response_to_path(
-                RecordingResponse(),  # type: ignore[arg-type]
-                temp_path,
-                False,
-                download_path,
-                created,
-            )
-        )
-        self.assertEqual([128 * 1024], chunk_sizes)
-        with open(download_path, "rb") as file:
-            self.assertEqual(b"abcd", file.read())
