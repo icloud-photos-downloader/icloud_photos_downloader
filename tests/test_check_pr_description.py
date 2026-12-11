@@ -95,14 +95,34 @@ class CheckPrDescriptionTestCase(TestCase):
     def test_answers_in_plain_text(self) -> None:
         """Without the bold and with slightly different wording, as on #1539"""
         for body in (
-            "Tested against a real iCloud account? No.\n"
+            "Tested against a real iCloud account? No, it needs a damaged photo.\n"
             "Touches downloading/deleting? Indirectly, no delete logic changes.\n"
             "AI tool used? Muse assisted; I reviewed the change.",
-            "- Tested on a real iCloud account: yes\n"
+            "- Tested on a real iCloud account: yes, see the log below\n"
             "- __Touches downloading or deleting?__ no\n"
             "- ai tools used: none",
         ):
             with self.subTest(body=body):
+                self.assertEqual([], check.missing_answers(body))
+
+    def test_real_account_with_only_a_yes_or_no(self) -> None:
+        rest = "\n\n**Touches downloading?** no\n**AI tool used?** no"
+        for text in ("no", "No.", "Yes", "yes!", "Not tested.", "\nNo", "No.\n\n## Checklist"):
+            with self.subTest(text=text):
+                body = f"**Tested against a real iCloud account?** {text}{rest}"
+                self.assertEqual([check.NEEDS_DETAILS], check.missing_answers(body))
+
+    def test_real_account_with_details(self) -> None:
+        rest = "\n\n**Touches downloading?** no\n**AI tool used?** no"
+        for text in (
+            "Not applicable",
+            "n/a, documentation only",
+            "No: the error can't be triggered. A normal run works.",
+            "Yes\n\n```\nicloudpd --recent 1\nDownloaded IMG_1.JPG\n```",
+            "\nYes:\n- before: IMG_1.JPG",
+        ):
+            with self.subTest(text=text):
+                body = f"**Tested against a real iCloud account?** {text}{rest}"
                 self.assertEqual([], check.missing_answers(body))
 
     def test_unanswered_in_plain_text(self) -> None:

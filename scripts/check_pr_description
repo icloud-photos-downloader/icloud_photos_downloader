@@ -15,6 +15,13 @@ QUESTIONS = {
     "AI tool used?": r"ai tools? used",
 }
 
+REAL_ACCOUNT = "Tested against a real iCloud account?"
+# what the message adds when this question is only answered with a yes or no
+NEEDS_DETAILS = (
+    f"{REAL_ACCOUNT} (a yes or no alone isn't enough: show the command, the log lines and the "
+    'files before and after, say why it can\'t be tested, or "not applicable")'
+)
+
 
 def question_end(pattern: str, line: str) -> int | None:
     """Where the answer starts on a line that asks this question, None on any other line"""
@@ -26,6 +33,14 @@ def is_question(line: str) -> bool:
     return any(question_end(pattern, line) is not None for pattern in QUESTIONS.values())
 
 
+def is_bare_yes_or_no(answer: str, following: list[str]) -> bool:
+    """Only a yes or no, with nothing below it before the next question, heading or checkbox"""
+    if not re.fullmatch(r"(?:yes|no|nope|not tested|untested|tested)\W*", answer, re.IGNORECASE):
+        return False
+    details = next((line.strip() for line in following if line.strip()), "")
+    return not details or details.startswith(("#", "- [")) or is_question(details)
+
+
 def missing_answers(body: str) -> list[str]:
     text = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     # a comment whose --> was deleted by accident is not an answer either
@@ -34,23 +49,26 @@ def missing_answers(body: str) -> list[str]:
     lines = text.splitlines()
     for question, pattern in QUESTIONS.items():
         answer = ""
+        following: list[str] = []
         for index, line in enumerate(lines):
             end = question_end(pattern, line)
             if end is not None:
                 # the answer follows the question on the same line, or is on the next non-empty
                 # line when that isn't a heading, a checkbox, bold text or another question
                 answer = line[end:].strip()
+                following = [rest.strip() for rest in lines[index + 1 :] if rest.strip()]
                 if not answer:
-                    following = [rest.strip() for rest in lines[index + 1 :] if rest.strip()]
                     if (
                         following
                         and not following[0].startswith(("#", "- [", "**"))
                         and not is_question(following[0])
                     ):
-                        answer = following[0]
+                        answer = following.pop(0)
                 break
         if not answer:
             missing.append(question)
+        elif question == REAL_ACCOUNT and is_bare_yes_or_no(answer, following):
+            missing.append(NEEDS_DETAILS)
     return missing
 
 
