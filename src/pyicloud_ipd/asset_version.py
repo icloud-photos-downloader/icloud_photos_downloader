@@ -120,7 +120,11 @@ def calculate_asset_version_filename(
     else:
         # for non live photo movie, try to change file type to match asset type
         _f, _e = os.path.splitext(filename)
-        filename = _f + "." + item_type_extensions.get(asset_type, _e[1:])
+        extension = item_type_extensions.get(asset_type, _e[1:])
+        # An extensionless name with a type we have no extension for must stay
+        # extensionless; appending a bare dot makes a name Windows strips back
+        # to the stem, so the saved file never matches the expected name
+        filename = _f + "." + extension if extension else _f
 
     # add size suffix
     if version_size in version_filename_suffix_lookup:

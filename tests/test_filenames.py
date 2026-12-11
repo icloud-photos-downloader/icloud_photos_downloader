@@ -584,3 +584,42 @@ class WindowsDownloadBuilderTestCase(TestCase):
                 _asset_names(asset),
                 {"CON.HEIC", "CON_QVPTNGN.HEIC"},
             )
+
+
+class ExtensionlessFilenameTestCase(TestCase):
+    def test_extensionless_name_with_unknown_type_stays_extensionless(self) -> None:
+        """No bare trailing dot for a type with no known extension (e.g. AVIF)"""
+        version = AssetVersion(1, "http", "public.avif", "blah")
+        self.assertEqual(
+            calculate_version_filename(
+                "IMG_1",
+                version,
+                AssetVersionSize.ORIGINAL,
+                mock_lp_filename_generator,
+                AssetItemType.IMAGE,
+            ),
+            "IMG_1",
+        )
+        self.assertEqual(
+            calculate_version_filename(
+                "IMG_1",
+                version,
+                AssetVersionSize.MEDIUM,
+                mock_lp_filename_generator,
+                AssetItemType.IMAGE,
+            ),
+            "IMG_1-medium",
+        )
+
+    def test_extensionless_name_with_known_type_gets_extension(self) -> None:
+        version = AssetVersion(1, "http", "public.jpeg", "blah")
+        self.assertEqual(
+            calculate_version_filename(
+                "IMG_1",
+                version,
+                AssetVersionSize.ORIGINAL,
+                mock_lp_filename_generator,
+                AssetItemType.IMAGE,
+            ),
+            "IMG_1.JPG",
+        )

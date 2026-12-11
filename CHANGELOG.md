@@ -8,6 +8,8 @@
 - fix: an `ATOMIC_ERROR` from iCloud during the indexing check now uses up one of the 15 attempts instead of ending the run; if every attempt ends that way, the run still stops with that error [#1387](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1387)
 - chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
 
+- fix: an extensionless filename whose asset type has no known extension (for example AVIF) no longer gets a bare trailing dot, which Windows strips so the saved file never matched the expected name
+
 ## 1.36.0 (2026-12-09)
 
 - behavior change: `--auto-delete` tracks files by iCloud asset ID and deletes unchanged, uniquely owned files only after two complete scans without that ID and confirmation in Recently Deleted. The first complete run hashes existing files matched to active assets and deletes nothing. Limited or filtered runs (including `--recent`, `--until-found` and `--skip-screenshots`) still download but skip cleanup. Cron jobs using these filters stop deleting local files. Local copies of assets already gone from iCloud before the baseline stay on disk. Files already deleted locally by an earlier version stay deleted [#1375](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1375)
