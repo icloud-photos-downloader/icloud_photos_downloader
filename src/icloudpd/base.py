@@ -129,6 +129,17 @@ def lp_filename_concatinator(filename: str) -> str:
     return name + ("_HEVC.MOV" if is_heic else ".MOV")
 
 
+def add_size_suffix(path: str, size: int) -> str:
+    """The path for another photo with the same name: IMG_1.HEIC becomes IMG_1-123.HEIC.
+
+    Only looks for the dot in the file name. A name without one gets the suffix at the end; a dot in a
+    folder name must not be used instead, and no suffix at all would make the second photo look as if it
+    was already downloaded."""
+    directory, name = os.path.split(path)
+    stem, dot, extension = name.rpartition(".")
+    return os.path.join(directory, f"{stem}-{size}.{extension}" if dot else f"{name}-{size}")
+
+
 def lp_filename_original(filename: str) -> str:
     """Generate original-style live photo filename by replacing extension with .MOV"""
     from foundation.string_utils import replace_extension
@@ -1046,7 +1057,7 @@ def download_builder(
             if download_size == AssetVersionSize.ORIGINAL:
                 expected_paths.append(add_suffix_to_filename("-original", download_path))
             if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                expected_paths.append((f"-{version.size}.").join(download_path.rsplit(".", 1)))
+                expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
         file_exists = os.path.isfile(download_path)
@@ -1077,7 +1088,7 @@ def download_builder(
                         photo_size,
                     )
                 ):
-                    download_path = (f"-{photo_size}.").join(download_path.rsplit(".", 1))
+                    download_path = add_size_suffix(download_path, photo_size)
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
                     file_exists = os.path.isfile(download_path)
@@ -1211,9 +1222,7 @@ def download_builder(
             if inspect_only:
                 expected_paths.append(lp_download_path)
                 if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                    expected_paths.append(
-                        (f"-{version.size}.").join(lp_download_path.rsplit(".", 1))
-                    )
+                    expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
             lp_file_exists = os.path.isfile(lp_download_path)
 
@@ -1225,9 +1234,7 @@ def download_builder(
                     lp_file_size = os.stat(lp_download_path).st_size
                     lp_photo_size = version.size
                     if lp_file_size != lp_photo_size:
-                        lp_download_path = (f"-{lp_photo_size}.").join(
-                            lp_download_path.rsplit(".", 1)
-                        )
+                        lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                         logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                         lp_file_exists = os.path.isfile(lp_download_path)
                 if lp_file_exists:
@@ -1242,9 +1249,7 @@ def download_builder(
                         lp_file_size = os.stat(lp_download_path).st_size
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:
-                            lp_download_path = (f"-{lp_photo_size}.").join(
-                                lp_download_path.rsplit(".", 1)
-                            )
+                            lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                             lp_file_exists = os.path.isfile(lp_download_path)
                     if lp_file_exists:
