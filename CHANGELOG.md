@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: a newer version of an asset in iCloud keeps its name with `--file-match-policy name-id7`, so a local file with the same name was always taken as current and the newer version was never downloaded; a local file whose size differs from iCloud is now kept and the newer version is saved next to it with its size in the name (the video of a Live Photo too), because a different size can also come from a file edited on the computer [#1552](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1552)
 - fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
 - chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
 - fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
