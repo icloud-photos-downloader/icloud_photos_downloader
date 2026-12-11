@@ -60,6 +60,14 @@ class FakeAlbum:
         yield from self.assets[self.offset :]
 
 
+class UnsortedAlbum(FakeAlbum):
+    """iCloud doesn't guarantee date order: this album keeps the order it is given."""
+
+    def __init__(self, assets: List[FakeAsset]) -> None:
+        super().__init__(assets)
+        self.assets = list(assets)
+
+
 class FakeLibrary:
     def __init__(self, album: FakeAlbum) -> None:
         self.all = album
@@ -461,6 +469,22 @@ class DeleteFromListTestCase(TestCase):
                 [FakeAsset("a", "IMG.JPG", 100, date), FakeAsset("b", "IMG-100.JPG", 100, date)]
             )
         )
+        status, real, logger = self.run_with_logger(
+            library, f"IMG-100.JPG\t100\t{int(date.timestamp())}\n"
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertTrue(
+            any(c.args[0].startswith("Ambiguous,") for c in logger.warning.call_args_list)
+        )
+
+    def test_a_suffixed_line_reads_the_whole_library_before_deleting(self) -> None:
+        # the asset really named IMG-100.JPG is listed out of date order, far from the date search
+        date = BASE + datetime.timedelta(hours=1000)
+        library = make_library(300)
+        library.all.assets.insert(0, FakeAsset("plain", "IMG.JPG", 100, date))
+        library.all.assets.append(FakeAsset("named", "IMG-100.JPG", 100, date))
+        library = FakeLibrary(UnsortedAlbum(library.all.assets))
         status, real, logger = self.run_with_logger(
             library, f"IMG-100.JPG\t100\t{int(date.timestamp())}\n"
         )
