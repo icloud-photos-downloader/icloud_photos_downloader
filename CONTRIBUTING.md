@@ -74,6 +74,7 @@ There are some requirements for pull requests:
 * Make sure your change is documented in the
 [Unreleased](CHANGELOG.md#unreleased) section in the CHANGELOG.md.
 * Fill in the description from the [pull request template](.github/pull_request_template.md) and answer its three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used); a check fails while they're unanswered. Pull requests created with `gh pr create --body` or through the API don't get the template automatically.
+* A change to signing in, downloading, file names, deleting or pruning needs a test with a real iCloud account. Show it in the description: the command, the relevant log lines, and the files before and after. Use a separate folder, leave out your email, tokens and cookies, and only use options that delete from iCloud when the change is about them, with photos you can miss. If the situation can't be triggered, say why and show a normal run with your branch. This doesn't apply to changes to only documentation, CI or tests.
 * Please write the description, commit messages and code comments in English, so that every maintainer and user can read them.
 * AI tools are welcome. Please say which one you used, and make sure you understand and have run the change. [AGENTS.md](AGENTS.md) has the rules in short for AI coding tools.
 
