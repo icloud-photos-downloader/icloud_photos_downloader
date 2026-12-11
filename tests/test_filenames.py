@@ -17,7 +17,7 @@ from pyicloud_ipd.asset_version import (
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.item_type import AssetItemType
 from pyicloud_ipd.raw_policy import RawTreatmentPolicy
-from pyicloud_ipd.services.photos import PhotoAsset
+from pyicloud_ipd.services.photos import PhotoAsset, apply_raw_policy
 from pyicloud_ipd.utils import disambiguate_filenames, size_to_suffix
 from pyicloud_ipd.version_size import AssetVersionSize, LivePhotoVersionSize, VersionSize
 
@@ -386,6 +386,41 @@ class PathsTestCase(TestCase):
                 )
                 self.assertEqual(_result, {})
                 self.assertEqual(_overrides, {})
+
+    def test_disambiguate_filenames_adjusted_without_original(self) -> None:
+        """--size original --size adjusted on an asset without an original:
+        the adjusted version exists and is kept, with no original filename
+        to compare it against"""
+        mock_photo = create_mock_photo_asset()
+        mock_photo.item_type = AssetItemType.IMAGE
+        _setup: Dict[VersionSize, AssetVersion] = {
+            AssetVersionSize.ADJUSTED: AssetVersion(1, "http", "public.jpeg", "blah"),
+        }
+        _result, _overrides = disambiguate_filenames(
+            _setup,
+            [AssetVersionSize.ORIGINAL, AssetVersionSize.ADJUSTED],
+            mock_photo,
+            mock_lp_filename_generator,
+            "IMG_1.JPG",
+        )
+        self.assertEqual(set(_result), {AssetVersionSize.ADJUSTED})
+        self.assertEqual(_overrides, {})
+
+    def test_apply_raw_policy_alternative_without_original(self) -> None:
+        """an asset with a raw alternative but no original has nothing to
+        swap with, for either raw policy"""
+        _setup: Dict[VersionSize, AssetVersion] = {
+            AssetVersionSize.ALTERNATIVE: AssetVersion(
+                1, "http", "com.adobe.raw-image", "blah"
+            ),
+        }
+        for _policy in (RawTreatmentPolicy.AS_ORIGINAL, RawTreatmentPolicy.AS_ALTERNATIVE):
+            with self.subTest(policy=_policy):
+                _result = apply_raw_policy(_setup, _policy)
+                self.assertEqual(set(_result), {AssetVersionSize.ALTERNATIVE})
+                self.assertEqual(
+                    _result[AssetVersionSize.ALTERNATIVE].type, "com.adobe.raw-image"
+                )
 
     def test_disambiguate_filenames_overrides_keep_base_filename(self) -> None:
         """overrides are built from the given base filename, e.g. with the name-id7 suffix (#1249)"""

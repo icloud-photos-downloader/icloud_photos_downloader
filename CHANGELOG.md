@@ -5,7 +5,7 @@
 - fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
 - chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
 - fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
-- fix: an asset that iCloud lists without an original version (damaged or never fully uploaded) is now logged and skipped with `--size adjusted`, `--size alternative`, `--size medium` and `--size thumb` too, instead of raising `KeyError` and dumping `icloudpd-photo-error.json` when the requested size was missing as well; `--size original` already skipped it
+- fix: an asset that iCloud lists without an original version (damaged or never fully uploaded) is now logged and skipped with `--size adjusted`, `--size alternative`, `--size medium` and `--size thumb` too, instead of raising `KeyError` and dumping `icloudpd-photo-error.json` when the requested size was missing as well; `--size original` already skipped it, and an adjusted or alternative version that does exist is now kept instead of raising `KeyError` when the original is missing
 
 ## 1.36.0 (2026-12-09)
 

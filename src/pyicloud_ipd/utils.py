@@ -136,7 +136,7 @@ def disambiguate_filenames(
                     _versions[AssetVersionSize.ORIGINAL]
                 )
         else:
-            if AssetVersionSize.ADJUSTED in _results:
+            if AssetVersionSize.ADJUSTED in _results and AssetVersionSize.ORIGINAL in _results:
                 original_filename = version_filename(
                     _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
                 )
