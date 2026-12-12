@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: signing in now sends the `X-Apple-Frame-Id` header; without it, Apple has answered the first sign-in step with "503 Service Temporarily Unavailable" since December 2026 ("Apple iCloud is temporary refusing to serve icloudpd") [#1557](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1557)
+
 ## 1.36.1 (2026-12-11)
 
 - fix: when two Live Photos have the same name without an extension in iCloud, the video of the second one is now saved too, with its size in the name; it used to be skipped as already downloaded, so `--delete-after-download` and `--keep-icloud-recent-days` could delete it from iCloud without a local copy. With a dot in a folder name (`my.photos`), it was saved in a new folder next to it (`my-123.photos`); videos already saved there stay there
