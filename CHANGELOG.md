@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: downloads are read in 16 KiB chunks instead of 1 KiB, so a large video no longer goes through the write loop once per kilobyte; the downloaded files are unchanged, and a connection that drops still resumes from the partial file
+
 ## 1.36.1 (2026-12-11)
 
 - fix: when two Live Photos have the same name without an extension in iCloud, the video of the second one is now saved too, with its size in the name; it used to be skipped as already downloaded, so `--delete-after-download` and `--keep-icloud-recent-days` could delete it from iCloud without a local copy. With a dot in a folder name (`my.photos`), it was saved in a new folder next to it (`my-123.photos`); videos already saved there stay there
