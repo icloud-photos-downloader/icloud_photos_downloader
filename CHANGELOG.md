@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat: `--keep-icloud-favorites` exempts favorites from `--keep-icloud-recent-days` deletion regardless of age; assets whose favorite state iCloud does not report are kept with a warning, the option warns when used without `--keep-icloud-recent-days`, and it is rejected together with `--delete-after-download` [#1046](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1046)
+- chore: the `arm32v7` Linux builds set up QEMU when the ARM64 runner cannot run 32-bit ARM code, instead of failing at random with `exec format error`
+- fix: downloads are read in 16 KiB chunks instead of 1 KiB, so a large video no longer goes through the write loop once per kilobyte; the downloaded files are unchanged, and a connection that drops still resumes from the partial file
+- fix: signing in now sends the `X-Apple-Frame-Id` header; without it, Apple has answered the first sign-in step with "503 Service Temporarily Unavailable" since December 2026 ("Apple iCloud is temporary refusing to serve icloudpd") [#1557](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1557)
 
 ## 1.36.1 (2026-12-11)
 
