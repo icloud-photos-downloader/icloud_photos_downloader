@@ -60,6 +60,14 @@ class FakeAlbum:
         yield from self.assets[self.offset :]
 
 
+class UnsortedAlbum(FakeAlbum):
+    """iCloud doesn't guarantee date order: this album keeps the order it is given."""
+
+    def __init__(self, assets: List[FakeAsset]) -> None:
+        super().__init__(assets)
+        self.assets = list(assets)
+
+
 class FakeLibrary:
     def __init__(self, album: FakeAlbum) -> None:
         self.all = album
@@ -437,6 +445,68 @@ class DeleteFromListTestCase(TestCase):
         real.assert_called_once()
         self.assertEqual(real.call_args.args[2].id, asset.id)
 
+    def test_matches_size_suffixed_filenames(self) -> None:
+        # name-size-dedup-with-suffix saved the second IMG_0010.HEIC as IMG_0010-1010.HEIC
+        status, real, _ = self.run_delete(
+            make_library(50), f"IMG_0010-1010.HEIC\t1010\t{unix(10)}\n"
+        )
+        self.assertEqual(status, 0)
+        real.assert_called_once()
+        self.assertEqual(real.call_args.args[2].id, "id10")
+
+    def test_matches_size_suffixed_names_without_an_extension(self) -> None:
+        # a name without a dot gets the size at the end: IMG_0001 becomes IMG_0001-100
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(FakeAlbum([FakeAsset("a", "IMG_0001", 100, date)]))
+        status, real, _ = self.run_delete(library, f"IMG_0001-100\t100\t{int(date.timestamp())}\n")
+        self.assertEqual(status, 0)
+        self.assertEqual(real.call_args.args[2].id, "a")
+
+    def test_an_asset_really_named_like_a_suffixed_name_makes_the_line_ambiguous(self) -> None:
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(
+            FakeAlbum(
+                [FakeAsset("a", "IMG.JPG", 100, date), FakeAsset("b", "IMG-100.JPG", 100, date)]
+            )
+        )
+        status, real, logger = self.run_with_logger(
+            library, f"IMG-100.JPG\t100\t{int(date.timestamp())}\n"
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertTrue(
+            any(c.args[0].startswith("Ambiguous,") for c in logger.warning.call_args_list)
+        )
+
+    def test_a_suffixed_line_reads_the_whole_library_before_deleting(self) -> None:
+        # the asset really named IMG-100.JPG is listed out of date order, far from the date search
+        date = BASE + datetime.timedelta(hours=1000)
+        library = make_library(300)
+        library.all.assets.insert(0, FakeAsset("plain", "IMG.JPG", 100, date))
+        library.all.assets.append(FakeAsset("named", "IMG-100.JPG", 100, date))
+        library = FakeLibrary(UnsortedAlbum(library.all.assets))
+        status, real, logger = self.run_with_logger(
+            library, f"IMG-100.JPG\t100\t{int(date.timestamp())}\n"
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertTrue(
+            any(c.args[0].startswith("Ambiguous,") for c in logger.warning.call_args_list)
+        )
+
+    def test_size_suffix_of_another_size_deletes_nothing(self) -> None:
+        # two photos named IMG.JPG; each suffix belongs to the other one's size
+        date = BASE + datetime.timedelta(hours=1)
+        library = FakeLibrary(
+            FakeAlbum([FakeAsset("a", "IMG.JPG", 100, date), FakeAsset("b", "IMG.JPG", 200, date)])
+        )
+        stamp = int(date.timestamp())
+        for content in (f"IMG-200.JPG\t100\t{stamp}\n", f"IMG-100.JPG\t200\t{stamp}\n"):
+            status, real, dry = self.run_delete(library, content)
+            self.assertEqual(status, 1)  # not found
+            real.assert_not_called()
+            dry.assert_not_called()
+
     def test_ambiguous_match_is_skipped_and_reported(self) -> None:
         library = make_library(20)
         twin = FakeAsset(
@@ -615,7 +685,12 @@ class DeleteFromListTestCase(TestCase):
             },
         )
         library = FakeLibrary(FakeAlbum([damaged, valid]))  # type: ignore[list-item]
-        status, real, logger = self.run_with_logger(library, f"IMG_SAME.HEIC\t4096\t{unix(5)}\n")
+        for line in ("IMG_SAME.HEIC", "IMG_SAME-4096.HEIC"):  # the suffixed name too
+            with self.subTest(line=line):
+                self.check_damaged_makes_ambiguous(library, line)
+
+    def check_damaged_makes_ambiguous(self, library: FakeLibrary, name: str) -> None:
+        status, real, logger = self.run_with_logger(library, f"{name}\t4096\t{unix(5)}\n")
         self.assertEqual(status, 1)
         real.assert_not_called()
         self.assertTrue(

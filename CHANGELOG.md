@@ -15,6 +15,7 @@
 - chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
 - chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
 - chore: pull requests that change signing in, downloading, file names, deleting or pruning now need to show a test with a real iCloud account, or say why it can't be tested
+- fix: `--delete-list` matches files named with their size as suffix by `--file-match-policy name-size-dedup-with-suffix` (`IMG_0001-123456.JPG`), only when the suffix is the asset's own size [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 
 ## 1.36.0 (2026-12-09)
 
