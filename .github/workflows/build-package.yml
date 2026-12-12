@@ -248,7 +248,24 @@ jobs:
         path: |
           src/foundation
 
-    # ARM32v7 runs natively on ARM64 runners - no QEMU needed
+    # ARM32v7 runs natively on most ARM64 runners, but not every runner's CPU can run 32-bit ARM code
+    # ("exec /bin/sh: exec format error"), so QEMU is set up for 32-bit ARM only where it can't
+    - name: Check native ARM32 support
+      if: matrix.platform[1] == 'arm32v7'
+      id: arm32
+      run: |
+        if docker run --rm --platform linux/arm/v7 arm32v7/busybox:1.37 true; then
+          echo "native=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "This runner cannot run 32-bit ARM code natively, using QEMU"
+          echo "native=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up QEMU for ARM32
+      if: matrix.platform[1] == 'arm32v7' && steps.arm32.outputs.native == 'false'
+      uses: docker/setup-qemu-action@v4
+      with:
+        platforms: arm
 
     - uses: docker/setup-buildx-action@v4
       id: setup
@@ -508,7 +525,24 @@ jobs:
         path: |
           src/foundation
 
-    # ARM32v7 runs natively on ARM64 runners - no QEMU needed
+    # ARM32v7 runs natively on most ARM64 runners, but not every runner's CPU can run 32-bit ARM code
+    # ("exec /bin/sh: exec format error"), so QEMU is set up for 32-bit ARM only where it can't
+    - name: Check native ARM32 support
+      if: matrix.platform[1] == 'arm32v7'
+      id: arm32
+      run: |
+        if docker run --rm --platform linux/arm/v7 arm32v7/busybox:1.37 true; then
+          echo "native=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "This runner cannot run 32-bit ARM code natively, using QEMU"
+          echo "native=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up QEMU for ARM32
+      if: matrix.platform[1] == 'arm32v7' && steps.arm32.outputs.native == 'false'
+      uses: docker/setup-qemu-action@v4
+      with:
+        platforms: arm
 
     - uses: docker/setup-buildx-action@v4
       id: setup

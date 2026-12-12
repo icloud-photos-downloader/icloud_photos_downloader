@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore: the `arm32v7` Linux builds set up QEMU when the ARM64 runner cannot run 32-bit ARM code, instead of failing at random with `exec format error`
 - fix: downloads are read in 16 KiB chunks instead of 1 KiB, so a large video no longer goes through the write loop once per kilobyte; the downloaded files are unchanged, and a connection that drops still resumes from the partial file
 
 ## 1.36.1 (2026-12-11)
