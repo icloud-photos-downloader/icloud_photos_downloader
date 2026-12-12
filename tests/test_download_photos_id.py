@@ -323,6 +323,46 @@ class DownloadPhotoNameIDTestCase(TestCase):
         self.assertNotIn(f"{truncate_middle(local_path, 96)} already exists", result.output)
         self.assertIn("All photos and videos have been downloaded", result.output)
 
+    def test_newer_edit_with_two_sizes_name_id7(self) -> None:
+        """#1552: with two sizes, the newer edit does not replace the local file"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        files_to_download = [("2018/07/31", "IMG_7409_QVk2Yyt-1884695.JPG")]
+        data_dir, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos.yml",
+            files_to_create,
+            files_to_download,
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "1",
+                "--no-progress-bar",
+                "--file-match-policy",
+                "name-id7",
+                "--skip-videos",
+                "--skip-live-photos",
+                "--size",
+                "original",
+                "--size",
+                "adjusted",
+            ],
+        )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertEqual(1884695, os.path.getsize(new_path))
+        self.assertIn(f"Downloaded {truncate_middle(new_path, 96)}", result.output)
+        self.assertIn("All photos have been downloaded", result.output)
+
     def test_newer_edit_dry_run_keeps_local_file_name_id7(self) -> None:
         """#1552: --dry-run must not lose the local file when the sizes differ"""
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
