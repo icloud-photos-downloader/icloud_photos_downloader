@@ -576,7 +576,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     `icloudpd` knows where to look: it reads the newest 100 assets first and then searches by date, so even a large library is checked within seconds. The search assumes that iCloud lists the library newest first by capture date, which is not guaranteed; an entry that is not found there is therefore looked for in the whole library (once for all such entries, with a warning in the log) before it is reported as not found, which can take minutes for a large library.
 
-    Everything is checked before `icloudpd` signs in: a missing or malformed file, a list longer than [`--delete-list-max`](delete-list-max-parameter), and options that would be ignored (`--album`, `--recent`, `--until-found`, `--skip-videos`, `--skip-photos`, `--skip-live-photos`, `--skip-created-before`, `--skip-created-after`, `--skip-screenshots`, `--exclude-filename`, `--live-photo-directory`, `--screenshot-directory`, `--video-directory`, `--xmp-sidecar-only`, `--ignore-indexing-state`, `--prune-orphans`, `--auto-delete`, `--delete-after-download`, `--keep-icloud-recent-days`, `--only-print-filenames`, `--auth-only`) end with exit code 2. `--delete-list` cannot be combined with `--watch-with-interval`, because the list would run again every interval. `--directory` is not needed.
+    Everything is checked before `icloudpd` signs in: a missing or malformed file, a list longer than [`--delete-list-max`](delete-list-max-parameter), and options that would be ignored (`--album`, `--recent`, `--until-found`, `--skip-videos`, `--skip-photos`, `--skip-live-photos`, `--skip-created-before`, `--skip-created-after`, `--skip-screenshots`, `--exclude-filename`, `--live-photo-directory`, `--screenshot-directory`, `--video-directory`, `--xmp-sidecar-only`, `--ignore-indexing-state`, `--prune-orphans`, `--auto-delete`, `--delete-after-download`, `--keep-icloud-recent-days`, `--keep-icloud-favorites`, `--only-print-filenames`, `--auth-only`) end with exit code 2. `--delete-list` cannot be combined with `--watch-with-interval`, because the list would run again every interval. `--directory` is not needed.
 
     The exit code is 0 only when every line was dealt with. Entries that are not found, are ambiguous (several assets match) or that iCloud refuses to delete (it asks to try again later, or the request fails) end with exit code 1; a failing entry does not stop the others. The last log line is a summary, for example `Delete list summary: deleted=3 not_found=1 failed=0 ambiguous=0` (`would_delete=` with `--dry-run`).
 
@@ -702,6 +702,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     Can't be combined with [`--auto-delete`](auto-delete-parameter),
     [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter),
+    [`--keep-icloud-favorites`](keep-icloud-favorites-parameter),
     [`--prune-orphans`](prune-orphans-parameter) or
     [`--ignore-indexing-state`](ignore-indexing-state-parameter) (exit code 2).
 
@@ -726,6 +727,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     Assets for which iCloud reports no creation date are not deleted, because their age is unknown. icloudpd logs a warning for each of them.
 
+    With [`--keep-icloud-favorites`](keep-icloud-favorites-parameter), favorites are not deleted regardless of their age.
+
     If the parameter is not specified, then nothing is deleted from iCloud.
 
     Can't be combined with [`--auto-delete`](auto-delete-parameter), which would delete the local copies of the assets this moves to Recently Deleted, or with [`--delete-after-download`](delete-after-download-parameter), [`--prune-orphans`](prune-orphans-parameter) or [`--ignore-indexing-state`](ignore-indexing-state-parameter) (exit code 2).
@@ -739,6 +742,16 @@ code 2 without doing anything. The rejected combinations are listed with each op
     [Modes of operation](mode)
 
     [Folder Structure](folder-structure)
+    ```
+
+(keep-icloud-favorites-parameter)=
+`--keep-icloud-favorites`
+    
+:   With [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter), assets marked as favorites in iCloud are kept in iCloud regardless of their age; only assets iCloud reports as not favorites are deleted. If iCloud does not report whether an asset is a favorite, the asset is kept and icloudpd logs a warning.
+
+    Without [`--keep-icloud-recent-days`](keep-icloud-recent-days-parameter) this option has no effect, and icloudpd logs a warning at startup. It can't be combined with [`--delete-after-download`](delete-after-download-parameter), which would still delete favorites (exit code 2).
+
+    ```{versionadded} 1.37.0
     ```
 
 (only-print-filenames-parameter)=

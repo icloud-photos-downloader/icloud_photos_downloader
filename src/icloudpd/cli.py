@@ -287,6 +287,13 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         default=None,
     )
     cloned.add_argument(
+        "--keep-icloud-favorites",
+        help="With --keep-icloud-recent-days, keep favorite photos/videos in iCloud "
+        + "regardless of their age. Has no effect without --keep-icloud-recent-days.",
+        action="store_true",
+        default=False,
+    )
+    cloned.add_argument(
         "--dry-run",
         help="Do not modify the local system or iCloud",
         action="store_true",
@@ -612,6 +619,7 @@ def map_to_config(user_ns: argparse.Namespace) -> UserConfig:
         notification_script=user_ns.notification_script,
         delete_after_download=user_ns.delete_after_download,
         keep_icloud_recent_days=user_ns.keep_icloud_recent_days,
+        keep_icloud_favorites=user_ns.keep_icloud_favorites,
         dry_run=user_ns.dry_run,
         keep_unicode_in_filenames=user_ns.keep_unicode_in_filenames,
         live_photo_mov_filename_policy=LivePhotoMovFilenamePolicy(
@@ -713,6 +721,7 @@ def delete_list_error(global_ns: GlobalConfig, user_nses: Sequence[UserConfig]) 
                 ("--auto-delete", user_ns.auto_delete),
                 ("--delete-after-download", user_ns.delete_after_download),
                 ("--keep-icloud-recent-days", user_ns.keep_icloud_recent_days is not None),
+                ("--keep-icloud-favorites", user_ns.keep_icloud_favorites),
                 ("--skip-created-before", user_ns.skip_created_before is not None),
                 ("--skip-created-after", user_ns.skip_created_after is not None),
                 ("--skip-screenshots", user_ns.skip_screenshots),
@@ -994,6 +1003,18 @@ def cli() -> int:
         ]:
             print(
                 "--keep-icloud-recent-days and --delete-after-download should not be used together in one configuration"
+            )
+            return 2
+
+        elif [
+            user_ns
+            for user_ns in user_nses
+            if user_ns.keep_icloud_favorites and user_ns.delete_after_download
+        ]:
+            # favorites would still be deleted; the exemption only applies to
+            # --keep-icloud-recent-days
+            print(
+                "--keep-icloud-favorites and --delete-after-download should not be used together in one configuration"
             )
             return 2
 

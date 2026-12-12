@@ -10,7 +10,7 @@ Added `--delete-after-download` parameter
 |------|--------|-----------------|-------|------|
 | Copy | (default) | Nothing | - | - |
 | Sync | [`--auto-delete`](auto-delete-parameter) | Unchanged, tracked files of assets absent from two complete scans and in iCloud's "Recently Deleted" album | Local | After a complete, unfiltered scan |
-| Move | [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) | Assets that are present locally and at least X days old | iCloud (moved to "Recently Deleted") | During the download pass, asset by asset |
+| Move | [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) | Assets that are present locally and at least X days old, except favorites with [`--keep-icloud-favorites`](keep-icloud-favorites-parameter) | iCloud (moved to "Recently Deleted") | During the download pass, asset by asset |
 
 Sync and Move can't be combined: Sync would delete the local copies of the assets Move moves to "Recently Deleted".
 
@@ -73,13 +73,14 @@ Download assets from iCloud that are not in local storage (same as Copy). Then d
 This mode is selected with the [`--keep-icloud-recent-days X`](keep-icloud-recent-days-parameter) parameter.
 
 - Deleting means the asset is moved to "Recently Deleted" in iCloud, the same as deleting it on your phone. It is removed from the whole library and from every album it is in, not only from the album given with [`--album`](album-parameter).
-- The age of an asset is calculated from its creation date (when it was taken, as reported by iCloud) in the local time zone. Assets younger than X days stay in iCloud. With `0`, every asset that is present locally is deleted from iCloud.
+- The age of an asset is calculated from its creation date (when it was taken, as reported by iCloud) in the local time zone. Assets younger than X days stay in iCloud. With `0`, every asset that is present locally is deleted from iCloud, except favorites when [`--keep-icloud-favorites`](keep-icloud-favorites-parameter) is given: favorites (and assets whose favorite state iCloud does not report) stay in iCloud regardless of age.
 - Deletion happens asset by asset while the download pass runs.
 
 Safety rules. An asset is only deleted from iCloud if:
 
 - every file that was requested for it is present locally, after downloading or because it was already there. This includes the video of a Live Photo and every size given with [`--size`](size-parameter). If a size requested with [`--force-size`](force-size-parameter) doesn't exist, or the requested [`--live-photo-size`](live-photo-size-parameter) doesn't exist, the asset is kept;
 - iCloud reports a creation date for it. Assets without one are kept, with a warning;
+- with [`--keep-icloud-favorites`](keep-icloud-favorites-parameter), iCloud reports it is not a favorite. Favorites, and assets whose favorite state iCloud does not report, stay in iCloud regardless of age;
 - it is not excluded by filters such as [`--skip-videos`](skip-videos-parameter), [`--skip-photos`](skip-photos-parameter), [`--skip-created-before`](skip-created-before-parameter) or [`--skip-created-after`](skip-created-after-parameter);
 - the run looks at it. With [`--recent`](recent-parameter) or [`--until-found`](until-found-parameter) the run stops early, and the remaining assets stay in iCloud. icloudpd logs a warning at startup for these combinations;
 - the run is not using [`--only-print-filenames`](only-print-filenames-parameter), which never deletes anything.
@@ -116,6 +117,7 @@ icloudpd refuses to start and exits with code 2 when one configuration combines:
 - `--auto-delete` and `--keep-icloud-recent-days`
 - `--auto-delete` and `--delete-after-download`
 - `--keep-icloud-recent-days` and `--delete-after-download`
+- `--keep-icloud-favorites` and `--delete-after-download`
 - `--prune-orphans` and `--delete-after-download`, `--keep-icloud-recent-days` or `--only-print-filenames`, or `--prune-orphans` without `--library`
 - `--ignore-indexing-state` and `--auto-delete`, `--delete-after-download` or `--keep-icloud-recent-days`
 - `--watch-with-interval` and `--only-print-filenames`, `--list-albums`, `--list-libraries` or `--auth-only`
