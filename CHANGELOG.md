@@ -15,6 +15,7 @@
 - chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
 - chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
 - chore: pull requests that change signing in, downloading, file names, deleting or pruning now need to show a test with a real iCloud account, or say why it can't be tested
+- feature: with `--dry-run`, a `--delete-list` line for a JPEG that is not found but is slightly larger than a photo with the same name and date names that photo and its size in iCloud, as a hint to check (it may be the same photo changed by `--set-exif-datetime`, or a different one); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 
 ## 1.36.0 (2026-12-09)
 

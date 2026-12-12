@@ -1352,6 +1352,9 @@ def delete_photo_dry_run(
 
 
 DELETE_LIST_DATE_TOLERANCE_SECONDS = 120
+# --set-exif-datetime makes a file about a hundred bytes larger; with --dry-run, a line that is larger than an
+# asset with its name and date by up to this much is reported as a near match (never deleted)
+DELETE_LIST_NEAR_MATCH_BYTES = 1024
 
 
 class DeleteEntry(NamedTuple):
@@ -1477,6 +1480,48 @@ def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
     return _entry_date_matches(entry, asset)
 
 
+def _log_near_matches(
+    logger: logging.Logger, entry: DeleteEntry, assets: Iterable[PhotoAsset]
+) -> None:
+    """A hint only: a JPEG with the line's name and date that is slightly smaller than the line, as the
+    original is when --set-exif-datetime changed the downloaded file. It may also be a different photo,
+    so the hint never calls it a match. Matching is not relaxed for deletion.
+
+    Only for lines with a date (without one, any photo with that name would fit) and for JPEGs, the only
+    files --set-exif-datetime changes; when several assets fit it says so instead of suggesting one size."""
+    if entry.timestamp is None:
+        return
+    similar = [
+        asset
+        for asset in assets
+        if os.path.splitext(asset.filename)[1].lower() in (".jpg", ".jpeg")
+        and (size := _asset_size(asset)) is not None
+        and 0 < entry.size - size <= DELETE_LIST_NEAR_MATCH_BYTES
+        and entry.key in _asset_names(asset)
+        and _entry_date_matches(entry, asset)
+    ]
+    if len(similar) == 1:
+        size = _asset_size(similar[0])
+        assert size is not None
+        logger.warning(
+            "Similar photo for line %d, not deleted: %s with this date is %d bytes in iCloud, %d fewer "
+            "than the line. It may be this photo before --set-exif-datetime changed the file, or a "
+            "different photo; check it in iCloud before you change SIZE in the line",
+            entry.line,
+            similar[0].filename,
+            size,
+            entry.size - size,
+        )
+    elif similar:
+        logger.warning(
+            "Similar photos for line %d, not deleted: %d photos in iCloud with this name and date are "
+            "slightly smaller than the line (%s bytes); it can't tell which one, if any, is meant",
+            entry.line,
+            len(similar),
+            ", ".join(str(_asset_size(asset)) for asset in similar),
+        )
+
+
 def _rank_date(
     album: PhotoAlbum, rank: int, cache: Dict[int, float | None] | None = None
 ) -> float | None:
@@ -1584,10 +1629,18 @@ def delete_from_list(
     unsized: Dict[
         str, PhotoAsset
     ] = {}  # damaged assets missing resOriginalRes whose name matches a line
+    listed_names = {
+        entry.key for entry in entries
+    }  # own copy: the hint must not depend on wanted_names
+    named: Dict[
+        str, PhotoAsset
+    ] = {}  # with --dry-run, assets whose name matches a line (near-match hint)
 
     def consider(asset: PhotoAsset) -> None:
         names = _asset_names(asset)
         size = _asset_size(asset)
+        if dry_run and size is not None and any(name in listed_names for name in names):
+            named[asset._asset_record["recordName"]] = asset
         if size is None:
             if any(name in wanted_names for name in names):
                 record_id = asset._asset_record["recordName"]
@@ -1704,6 +1757,8 @@ def delete_from_list(
         elif len(found) == 0 and not possible_damaged:
             logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
             not_found += 1
+            if dry_run:
+                _log_near_matches(logger, entry, named.values())
         else:
             if possible_damaged:
                 logger.warning(
