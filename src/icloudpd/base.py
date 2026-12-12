@@ -1051,7 +1051,12 @@ def download_builder(
             expected_paths.append(download_path)
             if download_size == AssetVersionSize.ORIGINAL:
                 expected_paths.append(add_suffix_to_filename("-original", download_path))
-            if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
+            if file_match_policy in (
+                FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                FileMatchPolicy.NAME_ID7,
+            ):
+                # name-id7: a newer iCloud edit keeps the name, so the copy saved next to the
+                # local file carries its size too (#1552)
                 expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
@@ -1067,7 +1072,8 @@ def download_builder(
             # With --xmp-sidecar-only nothing is downloaded, so a local copy of a different
             # size (an export, say) must keep the plain name and get the sidecar
             if (
-                file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
+                file_match_policy
+                in (FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX, FileMatchPolicy.NAME_ID7)
                 and not xmp_sidecar_only
             ):
                 # for later: this crashes if download-size medium is specified
@@ -1216,15 +1222,18 @@ def download_builder(
 
             if inspect_only:
                 expected_paths.append(lp_download_path)
-                if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
+                if file_match_policy in (
+                    FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                    FileMatchPolicy.NAME_ID7,
+                ):
                     expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
             lp_file_exists = os.path.isfile(lp_download_path)
 
             if only_print_filenames:
-                if (
-                    lp_file_exists
-                    and file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
+                if lp_file_exists and file_match_policy in (
+                    FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                    FileMatchPolicy.NAME_ID7,
                 ):
                     lp_file_size = os.stat(lp_download_path).st_size
                     lp_photo_size = version.size
@@ -1240,7 +1249,10 @@ def download_builder(
                     print(lp_download_path)
             else:
                 if lp_file_exists:
-                    if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
+                    if file_match_policy in (
+                        FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX,
+                        FileMatchPolicy.NAME_ID7,
+                    ):
                         lp_file_size = os.stat(lp_download_path).st_size
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:

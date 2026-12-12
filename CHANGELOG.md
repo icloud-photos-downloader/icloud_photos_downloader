@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- behavior change: with `--file-match-policy name-id7`, the first run after this change will download a file once more, next to the old one, whenever the local copy has a different size from iCloud. That includes a file you edited or tagged yourself. With `--delete-after-download` the photo is then deleted from iCloud, as after any download; both local files are kept
+- fix: a newer version of an asset in iCloud keeps its name with `--file-match-policy name-id7`, so a local file with the same name was always taken as current and the newer version was never downloaded; a local file whose size differs from iCloud is now kept and the newer version is saved next to it with its size in the name (the video of a Live Photo too), because a different size can also come from a file edited on the computer [#1552](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1552)
+
 ## 1.36.2 (2026-12-12)
 
 - fix: signing in now sends the `X-Apple-Frame-Id` header; without it, Apple has answered the first sign-in step with "503 Service Temporarily Unavailable" since December 2026 ("Apple iCloud is temporary refusing to serve icloudpd") [#1557](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1557)
