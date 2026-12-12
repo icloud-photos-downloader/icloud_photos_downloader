@@ -148,7 +148,7 @@ Note: that the step expects executables to be already prepared by previous steps
 Building NPM packages (with single executables; platform-specific):
 
 ``` sh
-scripts/build_npm 1.36.1
+scripts/build_npm 1.36.2
 ```
 Note: that the step expects executables to be already prepared by previous steps
 
