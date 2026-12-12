@@ -33,6 +33,7 @@ from pyicloud_ipd.exceptions import (
     PyiCloudFailedLoginException,
     PyiCloudServiceNotActivatedException,
 )
+from pyicloud_ipd.masking import ALWAYS_MASKED_RULES, mask_identity
 from pyicloud_ipd.services.photos import PhotosService
 from pyicloud_ipd.session import PyiCloudPasswordFilter, PyiCloudSession
 from pyicloud_ipd.sms import (
@@ -161,7 +162,22 @@ class PyiCloudService:
 
         def apply_rules_and_observe(response: Mapping[str, Any]) -> None:
             if self.response_observer:
-                self.response_observer(apply_rules("", self.observer_rules, response))
+                # also for a request that sets no rules itself
+                rules = [
+                    *ALWAYS_MASKED_RULES,
+                    *self.observer_rules,
+                    *self.header_obfuscate_rules,
+                    *self.header_pass_rules,
+                    *self.header_drop_rules,
+                    *self.validate_response_body_obfuscate_rules,
+                ]
+                try:
+                    # the identity first, so that a rule's checksum isn't made of a phone number
+                    entry = apply_rules("", rules, mask_identity(response, self.apple_id))
+                except Exception as error:
+                    # a log entry must not end the sign-in, nor be recorded unmasked
+                    entry = {"error": f"not recorded, masking failed: {type(error).__name__}"}
+                self.response_observer(entry)
 
         self.session: PyiCloudSession = PyiCloudSession(
             self, apply_rules_and_observe if self.response_observer else None
