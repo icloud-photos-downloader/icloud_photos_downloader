@@ -37,7 +37,7 @@ For example, `--size adjusted` downloads the edit of an edited photo and the ori
 
 ### Size Suffixes
 
-Assets downloaded as `medium` or `thumb` get the size as a suffix in their name, e.g., `IMG_1234-medium.JPG`. `adjusted` and `alternative` only get a suffix (`-adjusted`, `-alternative`) when their name would be the same as another file downloaded for the same asset. `original` never gets a suffix.
+Assets downloaded as `medium` or `thumb` get the size as a suffix in their name, e.g., `IMG_1234-medium.JPG`. `adjusted` and `alternative` only get a suffix (`-adjusted`, `-alternative`) when their name would be the same as another file downloaded for the same asset, or when `original` is requested too but iCloud doesn't list it, so that the original can still get its own name later. `original` never gets a suffix.
 
 ## Live Photo Videos
 

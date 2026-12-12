@@ -2,16 +2,21 @@
 
 ## Unreleased
 
-- fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
-- chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
-- fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
-- fix: an asset that iCloud lists without an original version (damaged or never fully uploaded) is now logged and skipped with `--size adjusted`, `--size alternative`, `--size medium` and `--size thumb` too, instead of raising `KeyError` and dumping `icloudpd-photo-error.json` when the requested size was missing as well; `--size original` already skipped it, and an adjusted or alternative version that does exist is now kept instead of raising `KeyError` when the original is missing
-- fix: an `ATOMIC_ERROR` from iCloud during the indexing check now uses up one of the 15 attempts instead of ending the run; if every attempt ends that way, the run still stops with that error [#1387](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1387)
-- chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
-- fix: a correct two-factor code entered in the web UI (`--mfa-provider webui`) no longer ends with a "Failed to change status" error and a second sign-in
-- docs: `SIZE` in a `--delete-list` line is the size of the original in iCloud; a file changed by `--set-exif-datetime` is larger and does not match [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - feat: `--keep-icloud-favorites` exempts favorites from `--keep-icloud-recent-days` deletion regardless of age; assets whose favorite state iCloud does not report are kept with a warning, the option warns when used without `--keep-icloud-recent-days`, and it is rejected together with `--delete-after-download` [#1046](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1046)
+
+## 1.36.1 (2026-12-11)
+
 - fix: when two Live Photos have the same name without an extension in iCloud, the video of the second one is now saved too, with its size in the name; it used to be skipped as already downloaded, so `--delete-after-download` and `--keep-icloud-recent-days` could delete it from iCloud without a local copy. With a dot in a folder name (`my.photos`), it was saved in a new folder next to it (`my-123.photos`); videos already saved there stay there
+- fix: an asset whose `assetDate` is outside the representable date range now counts as having no creation date, like a missing one; it used to fall back to 1970 while still counting as dated, so `--keep-icloud-recent-days` could delete it from iCloud as a 1970 photo, and a pre-1970 date (a scanned photo) no longer raises `OSError` on Windows
+- fix: the sign-in requests and responses in the debug log no longer show the Apple ID, iCloud email aliases, two-factor codes, device names and some cookies and tokens. Other log lines, such as `Processing user`, still show the username
+- fix: an `ATOMIC_ERROR` from iCloud during the indexing check now uses up one of the 15 attempts instead of ending the run; if every attempt ends that way, the run still stops with that error [#1387](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1387)
+- fix: an asset that iCloud lists without an original version (damaged or never fully uploaded) no longer fails with `KeyError` and an `icloudpd-photo-error.json` file when several sizes, or sizes other than `original`, are requested: a requested size that doesn't exist is logged and skipped, and one that does exist is downloaded. `--delete-after-download` and `--keep-icloud-recent-days` still keep the asset in iCloud while a requested size is missing. With `--size original`, an `adjusted` or `alternative` version downloaded without its original always gets its suffix (`IMG_1-adjusted.JPG`), so it never takes the original's name
+- fix: a correct two-factor code entered in the web UI (`--mfa-provider webui`) no longer ends with a "Failed to change status" error and a second sign-in
+- fix: align the skipped-pruning warning message ("Skipping orphan pruning: ...") and add `versionchanged` notes for `--prune-orphans` with `--ignore-indexing-state` [#1507](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1507)
+- docs: `SIZE` in a `--delete-list` line is the size of the original in iCloud; a file changed by `--set-exif-datetime` is larger and does not match [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
+- chore: the pull request template, `AGENTS.md` and CONTRIBUTING ask for descriptions, commit messages and comments in English
+- chore: the pull request description check also accepts answers without the bold and with slightly different wording of the questions
+- chore: pull requests that change signing in, downloading, file names, deleting or pruning now need to show a test with a real iCloud account, or say why it can't be tested
 
 ## 1.36.0 (2026-12-09)
 

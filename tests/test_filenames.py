@@ -389,8 +389,9 @@ class PathsTestCase(TestCase):
 
     def test_disambiguate_filenames_adjusted_without_original(self) -> None:
         """--size original --size adjusted on an asset without an original:
-        the adjusted version exists and is kept, with no original filename
-        to compare it against"""
+        the adjusted version exists and is kept, but not under the name the
+        original would get, or the original would count as downloaded once
+        iCloud does list it"""
         mock_photo = create_mock_photo_asset()
         mock_photo.item_type = AssetItemType.IMAGE
         _setup: Dict[VersionSize, AssetVersion] = {
@@ -404,23 +405,19 @@ class PathsTestCase(TestCase):
             "IMG_1.JPG",
         )
         self.assertEqual(set(_result), {AssetVersionSize.ADJUSTED})
-        self.assertEqual(_overrides, {})
+        self.assertEqual(_overrides, {AssetVersionSize.ADJUSTED: "IMG_1-adjusted.JPG"})
 
     def test_apply_raw_policy_alternative_without_original(self) -> None:
         """an asset with a raw alternative but no original has nothing to
         swap with, for either raw policy"""
         _setup: Dict[VersionSize, AssetVersion] = {
-            AssetVersionSize.ALTERNATIVE: AssetVersion(
-                1, "http", "com.adobe.raw-image", "blah"
-            ),
+            AssetVersionSize.ALTERNATIVE: AssetVersion(1, "http", "com.adobe.raw-image", "blah"),
         }
         for _policy in (RawTreatmentPolicy.AS_ORIGINAL, RawTreatmentPolicy.AS_ALTERNATIVE):
             with self.subTest(policy=_policy):
                 _result = apply_raw_policy(_setup, _policy)
                 self.assertEqual(set(_result), {AssetVersionSize.ALTERNATIVE})
-                self.assertEqual(
-                    _result[AssetVersionSize.ALTERNATIVE].type, "com.adobe.raw-image"
-                )
+                self.assertEqual(_result[AssetVersionSize.ALTERNATIVE].type, "com.adobe.raw-image")
 
     def test_disambiguate_filenames_overrides_keep_base_filename(self) -> None:
         """overrides are built from the given base filename, e.g. with the name-id7 suffix (#1249)"""
