@@ -314,7 +314,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
     )
     cloned.add_argument(
         "--file-match-policy",
-        help="Policy to identify existing files and de-duplicate. `name-size-dedup-with-suffix` appends file size to de-duplicate. `name-id7` adds asset ID from iCloud to all filenames and does not de-duplicate. Default: %(default)s",
+        help="Policy to identify existing files and de-duplicate. `name-size-dedup-with-suffix` appends file size to de-duplicate. `name-id7` adds asset ID from iCloud to all filenames and de-duplicates by size: a local file with the same name and size counts as downloaded, and a newer version in iCloud is saved next to it with its size in the name. Default: %(default)s",
         choices=["name-size-dedup-with-suffix", "name-id7"],
         default="name-size-dedup-with-suffix",
         type=lower,
