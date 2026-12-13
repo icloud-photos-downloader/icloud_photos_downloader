@@ -24,6 +24,38 @@ if TYPE_CHECKING:
 
 KEYRING_SYSTEM = "pyicloud://icloud-password"
 
+# Backends that keep passwords in a plain local file. keyrings-alt is a
+# hard dependency so that headless machines (NAS boxes, containers,
+# cron jobs) have somewhere to store the password when no OS keyring is
+# available; on such a machine keyring silently selects the plaintext
+# backend and the Apple ID password ends up readable by anyone who can
+# read the file. Matching on module and class names avoids importing
+# keyrings-alt just to inspect the selected backend.
+_PLAINTEXT_KEYRING_BACKENDS = frozenset(
+    {
+        ("keyrings.alt.file", "PlaintextKeyring"),
+        ("keyring.backends.file", "PlaintextKeyring"),
+    }
+)
+
+
+def plaintext_keyring_backend_name(backend: Any = None) -> str | None:
+    """Name of the selected keyring backend if it stores passwords in
+    plaintext, else None.
+
+    ``backend`` defaults to the backend keyring would use. A chainer
+    backend is unwrapped, since the plaintext file backend can be one
+    of the backends it delegates to.
+    """
+    if backend is None:
+        backend = keyring.get_keyring()
+    candidates = getattr(backend, "backends", None) or [backend]
+    for candidate in candidates:
+        identity = (type(candidate).__module__, type(candidate).__qualname__)
+        if identity in _PLAINTEXT_KEYRING_BACKENDS:
+            return identity[1]
+    return None
+
 
 # def get_password(username:str, interactive:bool=sys.stdout.isatty()) -> str:
 #     try:
@@ -125,23 +157,31 @@ def disambiguate_filenames(
         if _version:
             _results[_size] = copy.copy(_version)
 
+    # iCloud may list the original only in a later run, and its name isn't known until then. Another
+    # version saved under that name would make the original count as already downloaded, so without
+    # the original they always get their suffix
+    original_is_missing = (
+        AssetVersionSize.ORIGINAL in _sizes and AssetVersionSize.ORIGINAL not in _results
+    )
+
     # adjusted
     if AssetVersionSize.ADJUSTED in _sizes:
         if AssetVersionSize.ORIGINAL not in _sizes:
-            if AssetVersionSize.ADJUSTED not in _results:
+            # an asset iCloud lists without an original has nothing to fall
+            # back to; leave it out and the caller logs and skips it
+            if AssetVersionSize.ADJUSTED not in _results and AssetVersionSize.ORIGINAL in _versions:
                 # clone
                 _results[AssetVersionSize.ADJUSTED] = copy.copy(
                     _versions[AssetVersionSize.ORIGINAL]
                 )
         else:
             if AssetVersionSize.ADJUSTED in _results:
-                original_filename = version_filename(
-                    _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
-                )
                 adjusted_filename = version_filename(
                     _results[AssetVersionSize.ADJUSTED], AssetVersionSize.ADJUSTED
                 )
-                if original_filename == adjusted_filename:
+                if original_is_missing or adjusted_filename == version_filename(
+                    _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
+                ):
                     # Store filename override for adjusted version
                     _filename_overrides[AssetVersionSize.ADJUSTED] = add_suffix_to_filename(
                         "-adjusted", adjusted_filename
@@ -151,7 +191,7 @@ def disambiguate_filenames(
     if AssetVersionSize.ALTERNATIVE in _sizes:
         if AssetVersionSize.ALTERNATIVE not in _results:
             # Only clone from original when alternative is missing AND original is not requested
-            if AssetVersionSize.ORIGINAL not in _sizes:
+            if AssetVersionSize.ORIGINAL not in _sizes and AssetVersionSize.ORIGINAL in _versions:
                 _results[AssetVersionSize.ALTERNATIVE] = copy.copy(
                     _versions[AssetVersionSize.ORIGINAL]
                 )
@@ -172,8 +212,10 @@ def disambiguate_filenames(
                     _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
                 )
 
-            if (alt_adjusted_filename and alternative_filename == alt_adjusted_filename) or (
-                alt_original_filename and alternative_filename == alt_original_filename
+            if (
+                original_is_missing
+                or (alt_adjusted_filename and alternative_filename == alt_adjusted_filename)
+                or (alt_original_filename and alternative_filename == alt_original_filename)
             ):
                 # Store filename override for alternative version
                 _filename_overrides[AssetVersionSize.ALTERNATIVE] = add_suffix_to_filename(
@@ -190,6 +232,7 @@ def disambiguate_filenames(
             ]
             and _size not in _results
             and AssetVersionSize.ORIGINAL not in _sizes
+            and AssetVersionSize.ORIGINAL in _versions
         ):
             # ensure original is downloaded - mimic existing behavior
             _results[AssetVersionSize.ORIGINAL] = copy.copy(_versions[AssetVersionSize.ORIGINAL])

@@ -1,5 +1,4 @@
 import inspect
-import json
 import os
 from unittest import TestCase, mock
 
@@ -146,10 +145,7 @@ class ListingRecentPhotosTestCase(TestCase):
     # another case where it might crash. (Maybe Apple changes the downloadURL key)
     def test_listing_recent_photos_with_missing_downloadURL(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
-        with (
-            mock.patch("icloudpd.base.open", create=True) as mock_open,
-            mock.patch.object(json, "dump") as mock_json,
-        ):
+        with mock.patch("icloudpd.base.write_photo_error_dump") as mock_dump:
             _, result = run_icloudpd_test(
                 self.assertEqual,
                 self.root_path,
@@ -174,30 +170,20 @@ class ListingRecentPhotosTestCase(TestCase):
                 """\
 KeyError: 'downloadURL' attribute was not found in the photo fields.
 icloudpd has saved the photo record to: ./icloudpd-photo-error.json
+Download links and similar sensitive values have been redacted from it; please still review the file before sharing it.
 Please create a Gist with the contents of this file: https://gist.github.com
 Then create an issue on GitHub: https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues
 Include a link to the Gist in your issue, so that we can see what went wrong.
 """,
                 result.output,
             )
-            mock_open.assert_called_once_with(
-                file="icloudpd-photo-error.json", mode="w", encoding="utf8"
-            )
-            mock_json.assert_called()
-            # the session is saved after every request, then the photo record once
-            self.assertEqual(len(mock_json.call_args_list), 6)
-            # Check a few keys in the dict
-            first_arg = mock_json.call_args_list[5][0][0]
-            self.assertEqual(
-                first_arg["master_record"]["recordName"], "AY6c+BsE0jjaXx9tmVGJM1D2VcEO"
-            )
-            self.assertEqual(
-                first_arg["master_record"]["fields"]["resVidSmallHeight"]["value"], 581
-            )
-            self.assertEqual(
-                first_arg["asset_record"]["recordName"],
-                "F2A23C38-0020-42FE-A273-2923ADE3CAED",
-            )
-            self.assertEqual(
-                first_arg["asset_record"]["fields"]["assetDate"]["value"], 1533021744816
-            )
+            # redaction and owner-only permissions of the dump itself are
+            # covered in test_credential_guard.py; here the raw records
+            # handed to it are checked
+            mock_dump.assert_called_once()
+            dump_path, master_record, asset_record = mock_dump.call_args[0]
+            self.assertEqual(dump_path, "icloudpd-photo-error.json")
+            self.assertEqual(master_record["recordName"], "AY6c+BsE0jjaXx9tmVGJM1D2VcEO")
+            self.assertEqual(master_record["fields"]["resVidSmallHeight"]["value"], 581)
+            self.assertEqual(asset_record["recordName"], "F2A23C38-0020-42FE-A273-2923ADE3CAED")
+            self.assertEqual(asset_record["fields"]["assetDate"]["value"], 1533021744816)

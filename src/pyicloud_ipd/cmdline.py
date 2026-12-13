@@ -136,6 +136,15 @@ def main(args: Sequence[str] | None = None) -> NoReturn:
                 is_affirmative = in_pred(["y", "yes"])
 
                 if is_affirmative(user_response):
+                    backend_name = utils.plaintext_keyring_backend_name()
+                    if backend_name is not None:
+                        print(
+                            f"Note: the selected keyring backend ({backend_name}) "
+                            "stores the password in a local file without "
+                            "encryption, which is the fallback on machines "
+                            "without a system keyring.",
+                            file=sys.stderr,
+                        )
                     utils.store_password_in_keyring(username, password)
 
             if api.requires_2fa:

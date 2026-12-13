@@ -53,6 +53,7 @@ from icloudpd.autodelete import autodelete_photos
 from icloudpd.autodelete_manifest import AutoDeleteLockError, AutoDeleteManifest
 from icloudpd.config import GlobalConfig, UserConfig
 from icloudpd.counter import Counter
+from icloudpd.diagnostics import write_photo_error_dump
 from icloudpd.email_notifications import send_2sa_notification
 from icloudpd.filename_policies import build_filename_with_policies, create_filename_builder
 from icloudpd.log_level import LogLevel
@@ -88,6 +89,7 @@ from pyicloud_ipd.services.photos import (
 from pyicloud_ipd.utils import (
     disambiguate_filenames,
     get_password_from_keyring,
+    plaintext_keyring_backend_name,
     size_to_suffix,
     store_password_in_keyring,
 )
@@ -127,6 +129,17 @@ def lp_filename_concatinator(filename: str) -> str:
 
     is_heic = compose(endswith(".heic"), lower)(ext)
     return name + ("_HEVC.MOV" if is_heic else ".MOV")
+
+
+def add_size_suffix(path: str, size: int) -> str:
+    """The path for another photo with the same name: IMG_1.HEIC becomes IMG_1-123.HEIC.
+
+    Only looks for the dot in the file name. A name without one gets the suffix at the end; a dot in a
+    folder name must not be used instead, and no suffix at all would make the second photo look as if it
+    was already downloaded."""
+    directory, name = os.path.split(path)
+    stem, dot, extension = name.rpartition(".")
+    return os.path.join(directory, f"{stem}-{size}.{extension}" if dot else f"{name}-{size}")
 
 
 def lp_filename_original(filename: str) -> str:
@@ -241,8 +254,40 @@ def dummy_password_writter(_u: str, _p: str) -> None:
     pass
 
 
+_plaintext_keyring_warned = False
+
+
+def warn_if_plaintext_keyring(logger: Logger) -> None:
+    """Note once per run when the keyring stores passwords unencrypted.
+
+    On a machine without an OS keyring (a headless NAS or container,
+    say) keyring falls back to a plaintext file backend, so the saved
+    Apple ID password is only as safe as that file. The password is
+    still read and stored exactly as before; this only makes the
+    fallback visible instead of silent.
+    """
+    global _plaintext_keyring_warned
+    if _plaintext_keyring_warned:
+        return
+    try:
+        backend_name = plaintext_keyring_backend_name()
+    except Exception:
+        return  # inspecting the backend must never break sign-in
+    if backend_name is None:
+        return
+    _plaintext_keyring_warned = True
+    logger.warning(
+        "The selected keyring backend (%s) stores the password in a local "
+        "file without encryption, which is the fallback on machines "
+        "without a system keyring. To avoid saving it that way, use a "
+        "system keyring or pick another --password-provider.",
+        backend_name,
+    )
+
+
 def keyring_password_reader(logger: Logger) -> Callable[[str], str | None]:
     def _intern(username: str) -> str | None:
+        warn_if_plaintext_keyring(logger)
         try:
             return get_password_from_keyring(username)
         except KeyringError as e:
@@ -255,6 +300,7 @@ def keyring_password_reader(logger: Logger) -> Callable[[str], str | None]:
 
 def keyring_password_writter(logger: Logger) -> Callable[[str, str], None]:
     def _intern(username: str, password: str) -> None:
+        warn_if_plaintext_keyring(logger)
         try:
             store_password_in_keyring(username, password)
         except Exception:
@@ -958,15 +1004,14 @@ def download_builder(
         if inspect_only:
             raise ValueError("Cannot determine existing mirror filenames") from ex
         print(f"KeyError: {ex} attribute was not found in the photo fields.")
-        with open(file="icloudpd-photo-error.json", mode="w", encoding="utf8") as outfile:
-            json.dump(
-                {
-                    "master_record": photo._master_record,
-                    "asset_record": photo._asset_record,
-                },
-                outfile,
-            )
+        write_photo_error_dump(
+            "icloudpd-photo-error.json", photo._master_record, photo._asset_record
+        )
         print("icloudpd has saved the photo record to: ./icloudpd-photo-error.json")
+        print(
+            "Download links and similar sensitive values have been redacted "
+            "from it; please still review the file before sharing it."
+        )
         print("Please create a Gist with the contents of this file: https://gist.github.com")
         print(
             "Then create an issue on GitHub: "
@@ -1041,7 +1086,7 @@ def download_builder(
             if download_size == AssetVersionSize.ORIGINAL:
                 expected_paths.append(add_suffix_to_filename("-original", download_path))
             if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                expected_paths.append((f"-{version.size}.").join(download_path.rsplit(".", 1)))
+                expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
         file_exists = os.path.isfile(download_path)
@@ -1072,7 +1117,7 @@ def download_builder(
                         photo_size,
                     )
                 ):
-                    download_path = (f"-{photo_size}.").join(download_path.rsplit(".", 1))
+                    download_path = add_size_suffix(download_path, photo_size)
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
                     file_exists = os.path.isfile(download_path)
@@ -1206,9 +1251,7 @@ def download_builder(
             if inspect_only:
                 expected_paths.append(lp_download_path)
                 if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                    expected_paths.append(
-                        (f"-{version.size}.").join(lp_download_path.rsplit(".", 1))
-                    )
+                    expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
             lp_file_exists = os.path.isfile(lp_download_path)
 
@@ -1220,9 +1263,7 @@ def download_builder(
                     lp_file_size = os.stat(lp_download_path).st_size
                     lp_photo_size = version.size
                     if lp_file_size != lp_photo_size:
-                        lp_download_path = (f"-{lp_photo_size}.").join(
-                            lp_download_path.rsplit(".", 1)
-                        )
+                        lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                         logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                         lp_file_exists = os.path.isfile(lp_download_path)
                 if lp_file_exists:
@@ -1237,9 +1278,7 @@ def download_builder(
                         lp_file_size = os.stat(lp_download_path).st_size
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:
-                            lp_download_path = (f"-{lp_photo_size}.").join(
-                                lp_download_path.rsplit(".", 1)
-                            )
+                            lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                             lp_file_exists = os.path.isfile(lp_download_path)
                     if lp_file_exists:
