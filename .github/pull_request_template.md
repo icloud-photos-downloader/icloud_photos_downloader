@@ -9,7 +9,7 @@
 - [ ] Tests added or updated (for a bug fix: a test that fails without this change)
 - [ ] `scripts/test`, `scripts/lint` and `scripts/type_check` pass locally
 
-**Tested against a real iCloud account?** <!-- yes/no; what you ran and what happened (leave out your email, tokens and cookies) -->
+**Tested against a real iCloud account?** <!-- Required for changes to signing in, downloading, file names, deleting or pruning: paste the command, the relevant log lines, and the files before and after. Leave out your email, tokens and cookies, and use a separate folder. If the situation can't be triggered, say why and show a normal run with this branch. For documentation, CI or tests only: "not applicable". A yes or no alone isn't enough. -->
 
 ## Checklist
 

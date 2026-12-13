@@ -11,7 +11,7 @@ How CI is set up for icloudpd: what runs when, and why it is set up this way.
 | `create-release.yml` | `v*` tag push | full build like above, then publishes to PyPI (its own job: PyPI trusted publishing doesn't work from a reusable workflow) and calls `publish.yml` (Docker Hub, npm, GitHub release) |
 | `refresh-docs.yml` | `v*` tag push, manual | builds the documentation (`build-docs.yml`) and publishes it to GitHub Pages (`publish-docs.yml`) |
 | `codeql-analysis.yml` | push and pull request to `master`, weekly | CodeQL security scan |
-| `pr-description.yml` | pull request opened, edited or updated (`pull_request`) | fails when the description doesn't answer the three questions of `.github/pull_request_template.md` (`scripts/check_pr_description`). Takes the check script from the base branch; for first-time contributors it waits for the CI approval like the other workflows (GitHub restricts `pull_request_target` on public repositories by default); read-only, checks out nothing from the pull request and doesn't comment |
+| `pr-description.yml` | pull request opened, edited or updated (`pull_request`) | fails when the description doesn't answer the three questions of `.github/pull_request_template.md` (`scripts/check_pr_description`), or answers the one about a real iCloud account with only a yes or no. Takes the check script from the base branch; for first-time contributors it waits for the CI approval like the other workflows (GitHub restricts `pull_request_target` on public repositories by default); read-only, checks out nothing from the pull request and doesn't comment |
 
 `build-package.yml`, `patch-version.yml`, `extract-changelog.yml`, `compile-notes.yml`, `build-docs.yml`, `publish-docs.yml` and `publish.yml` are reusable workflows: they only run when another workflow calls them.
 
@@ -19,7 +19,7 @@ How CI is set up for icloudpd: what runs when, and why it is set up this way.
 
 - **Python used for builds:** `PYTHON_VERSION` at the top of `build-package.yml`. It is passed to `Dockerfile.build*` as a build argument; the Dockerfiles default to the same version for local builds.
 - **Supported Python versions tested:** the `&supported-pythons` list in `quality-checks.yml` (keep it in sync with `requires-python` in `pyproject.toml`).
-- **Runners:** `ubuntu-24.04` / `ubuntu-24.04-arm`, `macos-15` / `macos-15-intel` and `windows-2022` / `windows-2025`. Linux binaries and Docker images are built inside `python:<version>` containers, so the runner OS does not change what is built. macOS binaries are built natively: `macos-15` (Apple Silicon) builds `macos-arm64` and `macos-15-intel` builds `macos-amd64`, and the macOS tests run the amd64 entries on `macos-15-intel`. When GitHub retires `macos-15-intel`, the macOS 26 Intel runner can take its place.
+- **Runners:** `ubuntu-24.04` / `ubuntu-24.04-arm`, `macos-15` / `macos-15-intel` and `windows-2022` / `windows-2025`. Linux binaries and Docker images are built inside `python:<version>` containers, so the runner OS does not change what is built. macOS binaries are built natively: `macos-15` (Apple Silicon) builds `macos-arm64` and `macos-15-intel` builds `macos-amd64`, and the macOS tests run the amd64 entries on `macos-15-intel`. When GitHub retires `macos-15-intel`, the macOS 26 Intel runner can take its place. The `arm32v7` Linux builds run on `ubuntu-24.04-arm`; a runner whose CPU cannot run 32-bit ARM code gets QEMU for that build instead of failing with `exec format error`.
 
 ## Compatibility tests
 

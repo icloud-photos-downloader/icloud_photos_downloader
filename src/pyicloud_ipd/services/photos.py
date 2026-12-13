@@ -188,14 +188,20 @@ def apply_raw_policy(
     result_versions = dict(versions)
 
     # swap original & alternative according to raw_policy
-    if AssetVersionSize.ALTERNATIVE in result_versions and (
-        (
-            "raw" in result_versions[AssetVersionSize.ALTERNATIVE].type
-            and raw_policy == RawTreatmentPolicy.AS_ORIGINAL
-        )
-        or (
-            "raw" in result_versions[AssetVersionSize.ORIGINAL].type
-            and raw_policy == RawTreatmentPolicy.AS_ALTERNATIVE
+    # an asset without an original has nothing to swap with; keep the
+    # alternative as it is instead of raising KeyError
+    if (
+        AssetVersionSize.ALTERNATIVE in result_versions
+        and AssetVersionSize.ORIGINAL in result_versions
+        and (
+            (
+                "raw" in result_versions[AssetVersionSize.ALTERNATIVE].type
+                and raw_policy == RawTreatmentPolicy.AS_ORIGINAL
+            )
+            or (
+                "raw" in result_versions[AssetVersionSize.ORIGINAL].type
+                and raw_policy == RawTreatmentPolicy.AS_ALTERNATIVE
+            )
         )
     ):
         _a = copy.copy(result_versions[AssetVersionSize.ALTERNATIVE])
