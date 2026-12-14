@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: `--keep-icloud-favorites` exempts favorites from `--keep-icloud-recent-days` deletion regardless of age; assets whose favorite state iCloud does not report are kept with a warning, the option warns when used without `--keep-icloud-recent-days`, and it is rejected together with `--delete-after-download` [#1046](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1046)
+- fix: when `--auto-delete` is skipped because the Recently Deleted listing doesn't match iCloud's count, the warning now says which check failed and with which numbers (counted and listed items, a count that changed while listing, or repeated items) [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 
 ## 1.36.2 (2026-12-12)
 
