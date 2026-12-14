@@ -1506,11 +1506,13 @@ def _log_near_matches(
         logger.warning(
             "Similar photo for line %d, not deleted: %s with this date is %d bytes in iCloud, %d fewer "
             "than the line. It may be this photo before --set-exif-datetime changed the file, or a "
-            "different photo; check it in iCloud before you change SIZE in the line",
+            "different photo: changing SIZE in the line to %d deletes that photo, so open it in iCloud "
+            "and compare it with your file first",
             entry.line,
             similar[0].filename,
             size,
             entry.size - size,
+            size,
         )
     elif similar:
         logger.warning(

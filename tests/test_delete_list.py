@@ -438,9 +438,11 @@ class DeleteFromListTestCase(TestCase):
     def test_dry_run_reports_a_slightly_larger_line_as_near_match(self) -> None:
         # IMG_0010.JPG is 1010 bytes in iCloud; --set-exif-datetime made the download 116 bytes larger
         hints = self.near_match_warnings(f"IMG_0010.JPG\t1126\t{unix(10)}\n")
-        self.assertEqual([hint[1:] for hint in hints], [(1, "IMG_0010.JPG", 1010, 116)])
+        self.assertEqual([hint[1:] for hint in hints], [(1, "IMG_0010.JPG", 1010, 116, 1010)])
         # it may be a different photo, so it must not be called a match
         self.assertIn("different photo", hints[0][0])
+        # and say what changing SIZE would do, since iCloud doesn't show sizes in bytes
+        self.assertIn("to %d deletes that photo", hints[0][0])
         self.assertNotIn("match", hints[0][0].lower())
 
     def test_no_near_match_hint_for_a_line_without_a_date(self) -> None:
