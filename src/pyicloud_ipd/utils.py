@@ -24,38 +24,6 @@ if TYPE_CHECKING:
 
 KEYRING_SYSTEM = "pyicloud://icloud-password"
 
-# Backends that keep passwords in a plain local file. keyrings-alt is a
-# hard dependency so that headless machines (NAS boxes, containers,
-# cron jobs) have somewhere to store the password when no OS keyring is
-# available; on such a machine keyring silently selects the plaintext
-# backend and the Apple ID password ends up readable by anyone who can
-# read the file. Matching on module and class names avoids importing
-# keyrings-alt just to inspect the selected backend.
-_PLAINTEXT_KEYRING_BACKENDS = frozenset(
-    {
-        ("keyrings.alt.file", "PlaintextKeyring"),
-        ("keyring.backends.file", "PlaintextKeyring"),
-    }
-)
-
-
-def plaintext_keyring_backend_name(backend: Any = None) -> str | None:
-    """Name of the selected keyring backend if it stores passwords in
-    plaintext, else None.
-
-    ``backend`` defaults to the backend keyring would use. A chainer
-    backend is unwrapped, since the plaintext file backend can be one
-    of the backends it delegates to.
-    """
-    if backend is None:
-        backend = keyring.get_keyring()
-    candidates = getattr(backend, "backends", None) or [backend]
-    for candidate in candidates:
-        identity = (type(candidate).__module__, type(candidate).__qualname__)
-        if identity in _PLAINTEXT_KEYRING_BACKENDS:
-            return identity[1]
-    return None
-
 
 # def get_password(username:str, interactive:bool=sys.stdout.isatty()) -> str:
 #     try:

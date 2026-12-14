@@ -1,26 +1,15 @@
 import json
-import logging
 import os
 import stat
 import tempfile
-import types
 from typing import Any, cast
-from unittest import TestCase, mock
+from unittest import TestCase
 
-import icloudpd.base
-from icloudpd.base import warn_if_plaintext_keyring
 from icloudpd.diagnostics import REDACTED, redact_sensitive, write_photo_error_dump
-from pyicloud_ipd.utils import plaintext_keyring_backend_name
 
 SIGNED_URL = (
     "https://cvws.icloud-content.com/B/AbCdEf/photo.jpg?o=signature-material&v=1&x=3&a=CAog-token"
 )
-
-
-def fake_backend(module: str, name: str) -> object:
-    cls = type(name, (), {})
-    cls.__module__ = module
-    return cls()
 
 
 class RedactSensitiveTestCase(TestCase):
@@ -91,72 +80,3 @@ class WritePhotoErrorDumpTestCase(TestCase):
             )
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-
-
-class PlaintextKeyringBackendTestCase(TestCase):
-    def test_plaintext_backends_are_detected(self) -> None:
-        self.assertEqual(
-            plaintext_keyring_backend_name(fake_backend("keyrings.alt.file", "PlaintextKeyring")),
-            "PlaintextKeyring",
-        )
-        self.assertEqual(
-            plaintext_keyring_backend_name(
-                fake_backend("keyring.backends.file", "PlaintextKeyring")
-            ),
-            "PlaintextKeyring",
-        )
-
-    def test_system_and_encrypted_backends_are_not_flagged(self) -> None:
-        for module, name in [
-            ("keyring.backends.macOS", "Keyring"),
-            ("keyring.backends.SecretService", "Keyring"),
-            ("keyring.backends.kwallet", "DBusKeyring"),
-            ("keyring.backends.Windows", "WinVaultKeyring"),
-            ("keyrings.alt.file", "EncryptedKeyring"),
-        ]:
-            self.assertIsNone(plaintext_keyring_backend_name(fake_backend(module, name)))
-
-    def test_chainer_backend_is_unwrapped(self) -> None:
-        chainer = types.SimpleNamespace(
-            backends=[
-                fake_backend("keyring.backends.SecretService", "Keyring"),
-                fake_backend("keyrings.alt.file", "PlaintextKeyring"),
-            ]
-        )
-        self.assertEqual(plaintext_keyring_backend_name(chainer), "PlaintextKeyring")
-
-
-class WarnIfPlaintextKeyringTestCase(TestCase):
-    def setUp(self) -> None:
-        icloudpd.base._plaintext_keyring_warned = False
-        self.logger = logging.getLogger("test_credential_guard")
-
-    def test_warns_once_for_plaintext_backend(self) -> None:
-        with (
-            mock.patch.object(
-                icloudpd.base, "plaintext_keyring_backend_name", return_value="PlaintextKeyring"
-            ),
-            self.assertLogs(self.logger, level="WARNING") as logs,
-        ):
-            warn_if_plaintext_keyring(self.logger)
-            warn_if_plaintext_keyring(self.logger)
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("without encryption", logs.output[0])
-
-    def test_no_warning_for_system_backend(self) -> None:
-        with (
-            mock.patch.object(icloudpd.base, "plaintext_keyring_backend_name", return_value=None),
-            self.assertNoLogs(self.logger, level="WARNING"),
-        ):
-            warn_if_plaintext_keyring(self.logger)
-
-    def test_backend_inspection_failure_is_ignored(self) -> None:
-        with (
-            mock.patch.object(
-                icloudpd.base,
-                "plaintext_keyring_backend_name",
-                side_effect=RuntimeError("no backend"),
-            ),
-            self.assertNoLogs(self.logger, level="WARNING"),
-        ):
-            warn_if_plaintext_keyring(self.logger)

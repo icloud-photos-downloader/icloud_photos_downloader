@@ -89,7 +89,6 @@ from pyicloud_ipd.services.photos import (
 from pyicloud_ipd.utils import (
     disambiguate_filenames,
     get_password_from_keyring,
-    plaintext_keyring_backend_name,
     size_to_suffix,
     store_password_in_keyring,
 )
@@ -254,40 +253,8 @@ def dummy_password_writter(_u: str, _p: str) -> None:
     pass
 
 
-_plaintext_keyring_warned = False
-
-
-def warn_if_plaintext_keyring(logger: Logger) -> None:
-    """Note once per run when the keyring stores passwords unencrypted.
-
-    On a machine without an OS keyring (a headless NAS or container,
-    say) keyring falls back to a plaintext file backend, so the saved
-    Apple ID password is only as safe as that file. The password is
-    still read and stored exactly as before; this only makes the
-    fallback visible instead of silent.
-    """
-    global _plaintext_keyring_warned
-    if _plaintext_keyring_warned:
-        return
-    try:
-        backend_name = plaintext_keyring_backend_name()
-    except Exception:
-        return  # inspecting the backend must never break sign-in
-    if backend_name is None:
-        return
-    _plaintext_keyring_warned = True
-    logger.warning(
-        "The selected keyring backend (%s) stores the password in a local "
-        "file without encryption, which is the fallback on machines "
-        "without a system keyring. To avoid saving it that way, use a "
-        "system keyring or pick another --password-provider.",
-        backend_name,
-    )
-
-
 def keyring_password_reader(logger: Logger) -> Callable[[str], str | None]:
     def _intern(username: str) -> str | None:
-        warn_if_plaintext_keyring(logger)
         try:
             return get_password_from_keyring(username)
         except KeyringError as e:
@@ -300,7 +267,6 @@ def keyring_password_reader(logger: Logger) -> Callable[[str], str | None]:
 
 def keyring_password_writter(logger: Logger) -> Callable[[str, str], None]:
     def _intern(username: str, password: str) -> None:
-        warn_if_plaintext_keyring(logger)
         try:
             store_password_in_keyring(username, password)
         except Exception:

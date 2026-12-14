@@ -3,7 +3,7 @@
 ## Unreleased
 
 - fix: when `--auto-delete` is skipped because the Recently Deleted listing doesn't match iCloud's count, the warning now says which check failed and with which numbers (counted and listed items, a count that changed while listing, or repeated items) [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
-- fix: the `icloudpd-photo-error.json` diagnostic file no longer contains signed download links or similar sensitive values (they are redacted before writing, and the file is created owner-only where the platform supports it), and icloudpd now warns once when the selected keyring backend stores the password in a plaintext file, which is the silent fallback on machines without a system keyring
+- fix: the `icloudpd-photo-error.json` diagnostic file no longer contains signed download links or similar sensitive values; they are redacted before writing, and the file is created owner-only where the platform supports it
 
 ## 1.36.2 (2026-12-12)
 
