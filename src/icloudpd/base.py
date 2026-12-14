@@ -1631,9 +1631,7 @@ def delete_from_list(
     unsized: Dict[
         str, PhotoAsset
     ] = {}  # damaged assets missing resOriginalRes whose name matches a line
-    listed_names = {
-        entry.key for entry in entries
-    }  # own copy: the hint must not depend on wanted_names
+    listed_names = {entry.key for entry in entries}
     named: Dict[
         str, PhotoAsset
     ] = {}  # with --dry-run, assets whose name matches a line (near-match hint)
