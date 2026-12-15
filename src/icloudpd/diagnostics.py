@@ -18,13 +18,21 @@ from urllib.parse import urlsplit
 REDACTED = "<redacted>"
 
 # Keys whose values are credentials or bearer links rather than data
-# about the photo. Matched case-insensitively against the whole key, so
-# e.g. "downloadURL" and "dsWebAuthToken" are covered without touching
-# unrelated fields that merely contain a similar substring.
+# about the photo. Matched case-insensitively as a substring of the key,
+# so e.g. "downloadURL" and "dsWebAuthToken" are covered. Substring
+# matching can over-redact an unrelated field that merely contains one
+# of these words, which is the safer direction for a file users are
+# asked to share.
 _SENSITIVE_KEY = re.compile(
     r"(download_?url|url|token|signature|cookie|password|secret|authorization)",
     re.IGNORECASE,
 )
+
+# Exact keys (lowercased) whose values are sensitive but whose names are
+# too generic for substring matching: "wrappingKey" is the asset's
+# encryption key, but matching "key" would hide unrelated fields, and
+# "locationEnc" is plain base64 of the photo's GPS location.
+_SENSITIVE_EXACT_KEYS = frozenset({"wrappingkey", "locationenc"})
 
 _URL = re.compile(r"^https?://", re.IGNORECASE)
 
@@ -53,7 +61,8 @@ def redact_sensitive(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {
             key: REDACTED
-            if isinstance(key, str) and _SENSITIVE_KEY.search(key)
+            if isinstance(key, str)
+            and (_SENSITIVE_KEY.search(key) or key.lower() in _SENSITIVE_EXACT_KEYS)
             else redact_sensitive(item)
             for key, item in value.items()
         }
@@ -83,7 +92,15 @@ def write_photo_error_dump(
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         if os.name == "posix":
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                # Tightening permissions can fail where the file can
+                # still be written, e.g. on an SMB/NAS share or when an
+                # earlier run as another user left the file behind. The
+                # 0o600 in os.open already covers a new file, and a
+                # permissions failure must not stop the run.
+                pass
         with os.fdopen(fd, "w", encoding="utf8") as outfile:
             fd = -1  # ownership moved to the file object
             json.dump(payload, outfile)

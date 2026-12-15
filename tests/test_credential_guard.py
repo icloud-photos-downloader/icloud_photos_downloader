@@ -3,7 +3,7 @@ import os
 import stat
 import tempfile
 from typing import Any, cast
-from unittest import TestCase
+from unittest import TestCase, mock, skipUnless
 
 from icloudpd.diagnostics import REDACTED, redact_sensitive, write_photo_error_dump
 
@@ -55,6 +55,25 @@ class RedactSensitiveTestCase(TestCase):
         self.assertEqual(redacted["trustToken"], REDACTED)
         self.assertEqual(redacted["filenameEnc"], "aGVsbG8=")
 
+    def test_wrapping_key_and_location_are_redacted(self) -> None:
+        redacted = cast(
+            "dict[str, Any]",
+            redact_sensitive(
+                {
+                    "wrappingKey": "a2V5LW1hdGVyaWFs",
+                    "locationEnc": "eyJsYXQiOjEuMH0=",
+                    # exact-key matching must not hide unrelated fields
+                    # that merely contain "key" or "location"
+                    "sortKey": "2026-12-15",
+                    "locationName": "Hong Kong",
+                }
+            ),
+        )
+        self.assertEqual(redacted["wrappingKey"], REDACTED)
+        self.assertEqual(redacted["locationEnc"], REDACTED)
+        self.assertEqual(redacted["sortKey"], "2026-12-15")
+        self.assertEqual(redacted["locationName"], "Hong Kong")
+
 
 class WritePhotoErrorDumpTestCase(TestCase):
     def test_dump_is_redacted_and_owner_only(self) -> None:
@@ -80,3 +99,16 @@ class WritePhotoErrorDumpTestCase(TestCase):
             )
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    @skipUnless(os.name == "posix", "fchmod is only attempted on POSIX")
+    def test_dump_is_written_when_fchmod_fails(self) -> None:
+        # e.g. an SMB/NAS share where the file can be written but its
+        # permissions cannot be tightened: the dump must still be written
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "icloudpd-photo-error.json")
+            with mock.patch("icloudpd.diagnostics.os.fchmod", side_effect=OSError("nope")):
+                write_photo_error_dump(path, {"recordName": "master"}, {"recordName": "asset"})
+            with open(path, encoding="utf8") as dump:
+                contents = json.load(dump)
+            self.assertEqual(contents["master_record"]["recordName"], "master")
+            self.assertEqual(contents["asset_record"]["recordName"], "asset")
