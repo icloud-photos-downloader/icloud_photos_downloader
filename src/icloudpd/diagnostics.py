@@ -9,6 +9,7 @@ the record are kept, which is what debugging a missing or renamed field
 actually needs.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -92,15 +93,13 @@ def write_photo_error_dump(
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         if os.name == "posix":
-            try:
+            # Tightening permissions can fail where the file can still
+            # be written, e.g. on an SMB/NAS share or when an earlier
+            # run as another user left the file behind. The 0o600 in
+            # os.open already covers a new file, and a permissions
+            # failure must not stop the run.
+            with contextlib.suppress(OSError):
                 os.fchmod(fd, 0o600)
-            except OSError:
-                # Tightening permissions can fail where the file can
-                # still be written, e.g. on an SMB/NAS share or when an
-                # earlier run as another user left the file behind. The
-                # 0o600 in os.open already covers a new file, and a
-                # permissions failure must not stop the run.
-                pass
         with os.fdopen(fd, "w", encoding="utf8") as outfile:
             fd = -1  # ownership moved to the file object
             json.dump(payload, outfile)
