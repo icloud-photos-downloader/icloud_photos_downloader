@@ -125,6 +125,13 @@ def disambiguate_filenames(
         if _version:
             _results[_size] = copy.copy(_version)
 
+    # iCloud may list the original only in a later run, and its name isn't known until then. Another
+    # version saved under that name would make the original count as already downloaded, so without
+    # the original they always get their suffix
+    original_is_missing = (
+        AssetVersionSize.ORIGINAL in _sizes and AssetVersionSize.ORIGINAL not in _results
+    )
+
     # adjusted
     if AssetVersionSize.ADJUSTED in _sizes:
         if AssetVersionSize.ORIGINAL not in _sizes:
@@ -136,14 +143,13 @@ def disambiguate_filenames(
                     _versions[AssetVersionSize.ORIGINAL]
                 )
         else:
-            if AssetVersionSize.ADJUSTED in _results and AssetVersionSize.ORIGINAL in _results:
-                original_filename = version_filename(
-                    _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
-                )
+            if AssetVersionSize.ADJUSTED in _results:
                 adjusted_filename = version_filename(
                     _results[AssetVersionSize.ADJUSTED], AssetVersionSize.ADJUSTED
                 )
-                if original_filename == adjusted_filename:
+                if original_is_missing or adjusted_filename == version_filename(
+                    _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
+                ):
                     # Store filename override for adjusted version
                     _filename_overrides[AssetVersionSize.ADJUSTED] = add_suffix_to_filename(
                         "-adjusted", adjusted_filename
@@ -174,8 +180,10 @@ def disambiguate_filenames(
                     _results[AssetVersionSize.ORIGINAL], AssetVersionSize.ORIGINAL
                 )
 
-            if (alt_adjusted_filename and alternative_filename == alt_adjusted_filename) or (
-                alt_original_filename and alternative_filename == alt_original_filename
+            if (
+                original_is_missing
+                or (alt_adjusted_filename and alternative_filename == alt_adjusted_filename)
+                or (alt_original_filename and alternative_filename == alt_original_filename)
             ):
                 # Store filename override for alternative version
                 _filename_overrides[AssetVersionSize.ALTERNATIVE] = add_suffix_to_filename(

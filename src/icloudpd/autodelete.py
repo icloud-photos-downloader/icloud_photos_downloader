@@ -39,12 +39,25 @@ def autodelete_photos(
     album = library_object.recently_deleted
     expected_count = len(album)
     recently_deleted = list(iter(album))
-    if (
-        len(recently_deleted) != expected_count
-        or len({media._asset_record["recordName"] for media in recently_deleted}) != expected_count
-        or len(album) != expected_count
-    ):
-        raise ValueError("incomplete or changing Recently Deleted listing")
+    record_names = {media._asset_record["recordName"] for media in recently_deleted}
+    count_after = len(album)
+    # Say which check failed and with which numbers (#1562): a count that changed points to
+    # deletions during the run, a permanent difference to items iCloud counts but doesn't list
+    if count_after != expected_count:
+        raise ValueError(
+            "incomplete or changing Recently Deleted listing: iCloud counted "
+            f"{expected_count} items before listing it and {count_after} after"
+        )
+    if len(recently_deleted) != expected_count:
+        raise ValueError(
+            f"incomplete or changing Recently Deleted listing: iCloud counts {expected_count} "
+            f"items but listed {len(recently_deleted)}"
+        )
+    if len(record_names) != expected_count:
+        raise ValueError(
+            f"incomplete or changing Recently Deleted listing: iCloud listed {expected_count} "
+            f"items but only {len(record_names)} different ones"
+        )
     if cancelled is not None and cancelled():
         raise ValueError("auto-delete was cancelled")
     manifest.invalidate_ownership()
