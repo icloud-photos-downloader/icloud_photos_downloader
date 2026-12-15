@@ -159,3 +159,65 @@ def test_inspect_and_print_use_the_same_name(
     capsys.readouterr()
     run(tmp_path, second, only_print_filenames=True)
     assert str(tmp_path / "IMG_1-2000") in capsys.readouterr().out.splitlines()
+
+
+def photo_with_sizes(name: str, original_size: int, adjusted_size: int) -> mock.MagicMock:
+    """A photo whose original and adjusted versions have the given sizes"""
+    photo = live_photo(name, original_size, 0)
+    photo.versions_with_raw_policy.return_value = {
+        AssetVersionSize.ORIGINAL: AssetVersion(original_size, "", "public.heic", ""),
+        AssetVersionSize.ADJUSTED: AssetVersion(adjusted_size, "", "public.jpeg", ""),
+    }
+    return photo
+
+
+def run_two_sizes(directory: Path, photo: mock.MagicMock) -> DownloadResult:
+    with mock.patch("icloudpd.base.download.download_media", side_effect=write_media):
+        return download_builder(
+            logging.getLogger("test"),
+            "none",
+            str(directory),
+            [AssetVersionSize.ORIGINAL, AssetVersionSize.ADJUSTED],
+            False,
+            False,
+            False,
+            False,
+            LivePhotoVersionSize.ORIGINAL,
+            False,
+            FileMatchPolicy.NAME_ID7,
+            False,
+            lp_filename_concatinator,
+            lambda item: item.filename,
+            RawTreatmentPolicy.AS_IS,
+            mock.MagicMock(),
+            mock.MagicMock(),
+            photo,
+        )
+
+
+def test_name_id7_second_edit_with_two_sizes_keeps_both_files(tmp_path: Path) -> None:
+    """#1552: with --size original --size adjusted, a second edit adds its files beside the first
+
+    The listing fixture has no separate adjusted version, so this covers the two-size case
+    directly: both versions of the newer edit are saved with their size, and the two local
+    files of the first download stay.
+    """
+    directory = tmp_path / "photos"
+    first = photo_with_sizes("IMG_1", 100, 300)
+    run_two_sizes(directory, first)
+    assert files(tmp_path) == {"photos/IMG_1.HEIC": 100, "photos/IMG_1.JPG": 300}
+
+    # a second edit: the same name, both sizes changed
+    second = photo_with_sizes("IMG_1", 200, 500)
+    result = run_two_sizes(directory, second)
+    assert files(tmp_path) == {
+        "photos/IMG_1.HEIC": 100,
+        "photos/IMG_1-200.HEIC": 200,
+        "photos/IMG_1.JPG": 300,
+        "photos/IMG_1-500.JPG": 500,
+    }
+    assert result.present and result.downloaded
+
+    # and the third run downloads nothing
+    again = run_two_sizes(directory, second)
+    assert again.present and not again.downloaded

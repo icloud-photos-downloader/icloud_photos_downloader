@@ -35,4 +35,4 @@ This changes the downloaded file, so it is no longer identical to the one in iCl
 A JPEG that got its date written is recognised as the same photo on the next run and is no longer downloaded again with a size suffix
 ```
 
-This works as long as the date `icloudpd` would write stays the same; with the default [`--file-match-policy`](file-match-policy-parameter), changing the time zone between runs (see [Folder Structure](folder-structure)) makes `icloudpd` download such files again with a size suffix.
+This works as long as the date `icloudpd` would write stays the same; with either [`--file-match-policy`](file-match-policy-parameter) — the default or `name-id7` — changing the time zone between runs (see [Folder Structure](folder-structure)) makes `icloudpd` download such files again, with a size suffix or next to the old file.

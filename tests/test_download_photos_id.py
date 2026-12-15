@@ -286,6 +286,270 @@ class DownloadPhotoNameIDTestCase(TestCase):
         )
         self.assertIn("All photos and videos have been downloaded", result.output)
 
+    def test_newer_edit_saved_next_to_existing_name_id7(self) -> None:
+        """#1552: a newer iCloud edit keeps the local file and is saved beside it with its size"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        files_to_download = [("2018/07/31", "IMG_7409_QVk2Yyt-1884695.JPG")]
+        data_dir, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos.yml",
+            files_to_create,
+            files_to_download,
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "1",
+                "--no-progress-bar",
+                "--file-match-policy",
+                "name-id7",
+                "--skip-live-photos",
+            ],
+        )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        # a different size can also mean someone edited the file, so nothing is removed
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertEqual(1884695, os.path.getsize(new_path))
+        self.assertIn(f"Downloaded {truncate_middle(new_path, 96)}", result.output)
+        self.assertNotIn(f"{truncate_middle(local_path, 96)} already exists", result.output)
+        self.assertIn("All photos and videos have been downloaded", result.output)
+
+    def test_newer_edit_with_two_sizes_name_id7(self) -> None:
+        """#1552: with two sizes, the newer edit does not replace the local file"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        files_to_download = [("2018/07/31", "IMG_7409_QVk2Yyt-1884695.JPG")]
+        data_dir, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos.yml",
+            files_to_create,
+            files_to_download,
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "1",
+                "--no-progress-bar",
+                "--file-match-policy",
+                "name-id7",
+                "--skip-videos",
+                "--skip-live-photos",
+                "--size",
+                "original",
+                "--size",
+                "adjusted",
+            ],
+        )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertEqual(1884695, os.path.getsize(new_path))
+        self.assertIn(f"Downloaded {truncate_middle(new_path, 96)}", result.output)
+        self.assertIn("All photos have been downloaded", result.output)
+
+    def test_newer_edit_dry_run_keeps_local_file_name_id7(self) -> None:
+        """#1552: --dry-run must not lose the local file when the sizes differ"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        data_dir, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos.yml",
+            files_to_create,
+            [],
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "1",
+                "--no-progress-bar",
+                "--dry-run",
+                "--file-match-policy",
+                "name-id7",
+                "--skip-live-photos",
+            ],
+        )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertFalse(os.path.exists(new_path))
+        self.assertIn(f"[DRY RUN] Would download {new_path}", result.output)
+
+    def test_newer_edit_only_print_filenames_name_id7(self) -> None:
+        """#1552: --only-print-filenames prints the second name and keeps the local file"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        data_dir, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos.yml",
+            files_to_create,
+            [],
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "1",
+                "--no-progress-bar",
+                "--only-print-filenames",
+                "--file-match-policy",
+                "name-id7",
+                "--skip-live-photos",
+            ],
+        )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertFalse(os.path.exists(new_path))
+        self.assertIn(new_path, result.output)
+
+    def test_newer_edit_failed_download_keeps_local_file_name_id7(self) -> None:
+        """#1552: a failed download of the newer edit must not remove the local file"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        with mock.patch("icloudpd.download.open", create=True) as m:
+            m.side_effect = OSError(errno.EINVAL, "Invalid argument")
+            data_dir, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos.yml",
+                files_to_create,
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--recent",
+                    "1",
+                    "--no-progress-bar",
+                    "--file-match-policy",
+                    "name-id7",
+                    "--skip-live-photos",
+                ],
+            )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertFalse(os.path.exists(new_path))
+        self.assertIn(f"IOError while writing file to {new_path}", result.output)
+
+    def test_newer_edit_of_live_photo_video_name_id7(self) -> None:
+        """#1552: the video of a Live Photo is edited with the photo, so it is saved beside it"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [
+            # the photo is current, so only the video is downloaded
+            ("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1884695),
+            ("2018/07/31", "IMG_7409_QVk2Yyt.MOV", 1),
+        ]
+
+        # the cassette holds one media body, so the download itself is mocked and only the
+        # path it was given is checked
+        downloaded_paths: List[str] = []
+
+        def mocked_download_media(*args: Any, **kwargs: Any) -> bool:
+            downloaded_paths.append(args[4])
+            return True
+
+        with mock.patch("icloudpd.download.download_media", new=mocked_download_media):
+            data_dir, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos.yml",
+                files_to_create,
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--recent",
+                    "1",
+                    "--no-progress-bar",
+                    "--file-match-policy",
+                    "name-id7",
+                ],
+            )
+        assert result.exit_code == 0
+        video_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.MOV"))
+        new_video_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-3294075.MOV")
+        )
+        self.assertEqual([new_video_path], downloaded_paths)
+        self.assertEqual(1, os.path.getsize(video_path))
+        self.assertIn("All photos and videos have been downloaded", result.output)
+
+    def test_newer_edit_exif_date_counts_as_downloaded_name_id7(self) -> None:
+        """#1552: a size difference made by --set-exif-datetime is not a newer edit"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        files_to_create = [("2018/07/31", "IMG_7409_QVk2Yyt.JPG", 1)]
+        with mock.patch(
+            "icloudpd.base.exif_datetime.has_own_exif_date", return_value=True
+        ) as has_own:
+            data_dir, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos.yml",
+                files_to_create,
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--recent",
+                    "1",
+                    "--no-progress-bar",
+                    "--set-exif-datetime",
+                    "--file-match-policy",
+                    "name-id7",
+                    "--skip-live-photos",
+                ],
+            )
+        assert result.exit_code == 0
+        local_path = os.path.join(data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt.JPG"))
+        new_path = os.path.join(
+            data_dir, os.path.normpath("2018/07/31/IMG_7409_QVk2Yyt-1884695.JPG")
+        )
+        self.assertTrue(has_own.called)
+        self.assertEqual(1, os.path.getsize(local_path))
+        self.assertFalse(os.path.exists(new_path))
+        self.assertIn(f"{truncate_middle(local_path, 96)} already exists", result.output)
+
     def test_until_found_name_id7(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
 
@@ -1119,9 +1383,14 @@ class DownloadPhotoNameIDTestCase(TestCase):
         files_to_download = [
             ("2018/07/31", "IMG_7409_QVk2Yyt.JPG"),
             ("2018/07/31", "IMG_7409_QVk2Yyt.MOV"),
+            # the local files are 1 byte, so the version from iCloud is saved beside each one
+            ("2018/07/30", "IMG_7408_QVI4T2l-1151066.JPG"),
+            ("2018/07/30", "IMG_7408_QVI4T2l-1606512.MOV"),
+            ("2018/07/30", "IMG_7407_QVovd0F-656257.JPG"),
+            ("2018/07/30", "IMG_7407_QVovd0F-2910572.MOV"),
         ]
 
-        # Download the first photo, but mock the video download
+        # Download the first photo, but mock the video downloads
         orig_download = PhotoAsset.download
 
         def mocked_download(self: PhotoAsset, session: Any, _url: str, start: int) -> Response:
@@ -1159,10 +1428,24 @@ class DownloadPhotoNameIDTestCase(TestCase):
                 f"Downloading 5 original photos to {data_dir} ...",
                 result.output,
             )
-            self.assertNotIn(
-                "deduplicated",
-                result.output,
-            )
+            self.assertIn("deduplicated", result.output)
+            for created, size in (
+                ("IMG_7408_QVI4T2l.JPG", 1151066),
+                ("IMG_7408_QVI4T2l.MOV", 1606512),
+                ("IMG_7407_QVovd0F.JPG", 656257),
+                ("IMG_7407_QVovd0F.MOV", 2910572),
+            ):
+                local = os.path.join(data_dir, os.path.normpath(f"2018/07/30/{created}"))
+                suffixed = os.path.join(
+                    data_dir,
+                    os.path.normpath(
+                        f"2018/07/30/{created.rsplit('.', 1)[0]}-{size}.{created.rsplit('.', 1)[1]}"
+                    ),
+                )
+                # the 1-byte local file stays, the version from iCloud is beside it
+                # (the extra downloads are mocked, so only its name is checked)
+                self.assertEqual(1, os.path.getsize(local))
+                self.assertTrue(os.path.isfile(suffixed))
             self.assertIn(
                 "Skipping IMG_7405_QVkrUjN.MOV, only downloading photos.",
                 result.output,
