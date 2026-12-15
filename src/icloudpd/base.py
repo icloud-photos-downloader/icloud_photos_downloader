@@ -1060,7 +1060,6 @@ def download_builder(
                 expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
-        previous_download_path = None
         file_exists = os.path.isfile(download_path)
         if not file_exists and download_size == AssetVersionSize.ORIGINAL:
             # Deprecation - We used to download files like IMG_1234-original.jpg,
@@ -1090,7 +1089,6 @@ def download_builder(
                         photo_size,
                     )
                 ):
-                    previous_download_path = original_download_path or download_path
                     download_path = add_size_suffix(download_path, photo_size)
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
@@ -1102,9 +1100,6 @@ def download_builder(
         expected_paths.append(
             original_download_path if file_exists and original_download_path else download_path
         )
-        if previous_download_path is not None:
-            # --auto-delete removes the earlier local copy too when it is unchanged
-            expected_paths.append(previous_download_path)
 
         if not file_exists and not inspect_only:
             found_missing = True
@@ -1234,7 +1229,6 @@ def download_builder(
                     expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
             lp_file_exists = os.path.isfile(lp_download_path)
-            lp_previous_download_path = None
 
             if only_print_filenames:
                 if lp_file_exists and file_match_policy in (
@@ -1262,7 +1256,6 @@ def download_builder(
                         lp_file_size = os.stat(lp_download_path).st_size
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:
-                            lp_previous_download_path = lp_download_path
                             lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
                             lp_file_exists = os.path.isfile(lp_download_path)
@@ -1293,8 +1286,6 @@ def download_builder(
                             created_paths.append(lp_download_path)
                             activity_log.record_download(lp_download_path)
                 expected_paths.append(lp_download_path)
-                if lp_previous_download_path is not None:
-                    expected_paths.append(lp_previous_download_path)
         elif any(isinstance(size, LivePhotoVersionSize) for size in photo_versions_with_policy):
             # a live photo without the requested video size: the video is not kept locally
             present = False

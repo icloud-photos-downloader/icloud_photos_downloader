@@ -217,9 +217,6 @@ def test_name_id7_second_edit_with_two_sizes_keeps_both_files(tmp_path: Path) ->
         "photos/IMG_1-500.JPG": 500,
     }
     assert result.present and result.downloaded
-    # --auto-delete tracks both copies, so the earlier files are removed too when unchanged
-    for name in ("IMG_1.HEIC", "IMG_1.JPG", "IMG_1-200.HEIC", "IMG_1-500.JPG"):
-        assert str(directory / name) in result.expected_paths
 
     # and the third run downloads nothing
     again = run_two_sizes(directory, second)
