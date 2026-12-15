@@ -1373,6 +1373,9 @@ def delete_photo_dry_run(
 
 
 DELETE_LIST_DATE_TOLERANCE_SECONDS = 120
+# --set-exif-datetime makes a file about a hundred bytes larger; with --dry-run, a line that is larger than an
+# asset with its name and date by up to this much is reported as a near match (never deleted)
+DELETE_LIST_NEAR_MATCH_BYTES = 1024
 
 
 class DeleteEntry(NamedTuple):
@@ -1460,20 +1463,39 @@ def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry
     return entries
 
 
-def _asset_names(asset: PhotoAsset) -> set[str]:
-    """The names an asset can have on disk: plain, or with the id suffix of `--file-match-policy name-id7`
-    (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
-    plain = asset.filename
-    id7 = apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)
+def _with_windows_variants(names: Iterable[str]) -> set[str]:
     # On Windows the name on disk has reserved-name cleaning applied, but a
     # --delete-list line may carry the raw iCloud name (CON.HEIC), so match
     # both; off Windows the cleaned names equal the raw ones
-    return {
-        plain.upper(),
-        clean_windows_filename(plain).upper(),
-        id7.upper(),
-        clean_windows_filename(id7).upper(),
-    }
+    return {variant.upper() for name in names for variant in (name, clean_windows_filename(name))}
+
+
+def _plain_names(asset: PhotoAsset) -> set[str]:
+    """The names without a size suffix: plain, or with the id suffix of `--file-match-policy name-id7`
+    (files downloaded that way carry the iCloud ID in their name, and so do the photos imported from them)."""
+    plain = asset.filename
+    return _with_windows_variants(
+        [plain, apply_file_match_policy(FileMatchPolicy.NAME_ID7, asset.id)(plain)]
+    )
+
+
+def _suffixed_names(filename: str, size: int) -> set[str]:
+    """The name `name-size-dedup-with-suffix` gives a second photo with the same name; the download
+    cleans the name before adding the size (Windows)."""
+    return _with_windows_variants(
+        [add_size_suffix(filename, size), add_size_suffix(clean_windows_filename(filename), size)]
+    )
+
+
+def _asset_names(asset: PhotoAsset, line_size: int | None = None) -> set[str]:
+    """The names an asset can have on disk: its plain names, or with its own size as suffix.
+
+    An asset without a size (no resOriginalRes) may be the one a suffixed line means, so it also gets
+    `line_size` as suffix: that makes the line ambiguous instead of deleting another asset."""
+    size = _asset_size(asset)
+    suffix = line_size if size is None else size
+    names = _plain_names(asset)
+    return names if suffix is None else names | _suffixed_names(asset.filename, suffix)
 
 
 def _asset_size(asset: PhotoAsset) -> int | None:
@@ -1496,6 +1518,50 @@ def _entry_matches(entry: DeleteEntry, asset: PhotoAsset) -> bool:
     if size is None or size != entry.size or entry.key not in _asset_names(asset):
         return False
     return _entry_date_matches(entry, asset)
+
+
+def _log_near_matches(
+    logger: logging.Logger, entry: DeleteEntry, assets: Iterable[PhotoAsset]
+) -> None:
+    """A hint only: a JPEG with the line's name and date that is slightly smaller than the line, as the
+    original is when --set-exif-datetime changed the downloaded file. It may also be a different photo,
+    so the hint never calls it a match. Matching is not relaxed for deletion.
+
+    Only for lines with a date (without one, any photo with that name would fit) and for JPEGs, the only
+    files --set-exif-datetime changes; when several assets fit it says so instead of suggesting one size."""
+    if entry.timestamp is None:
+        return
+    similar = [
+        asset
+        for asset in assets
+        if os.path.splitext(asset.filename)[1].lower() in (".jpg", ".jpeg")
+        and (size := _asset_size(asset)) is not None
+        and 0 < entry.size - size <= DELETE_LIST_NEAR_MATCH_BYTES
+        and entry.key in _asset_names(asset)
+        and _entry_date_matches(entry, asset)
+    ]
+    if len(similar) == 1:
+        size = _asset_size(similar[0])
+        assert size is not None
+        logger.warning(
+            "Similar photo for line %d, not deleted: %s with this date is %d bytes in iCloud, %d fewer "
+            "than the line. It may be this photo before --set-exif-datetime changed the file, or a "
+            "different photo: changing SIZE in the line to %d deletes that photo, so open it in iCloud "
+            "and compare it with your file first",
+            entry.line,
+            similar[0].filename,
+            size,
+            entry.size - size,
+            size,
+        )
+    elif similar:
+        logger.warning(
+            "Similar photos for line %d, not deleted: %d photos in iCloud with this name and date are "
+            "slightly smaller than the line (%s bytes); it can't tell which one, if any, is meant",
+            entry.line,
+            len(similar),
+            ", ".join(str(_asset_size(asset)) for asset in similar),
+        )
 
 
 def _rank_date(
@@ -1600,17 +1666,26 @@ def delete_from_list(
 
     album = library_object.all
     wanted = {(entry.key, entry.size) for entry in entries}
-    wanted_names = {entry.key for entry in entries}
     seen: Dict[str, PhotoAsset] = {}  # matching assets by unique CPLAsset recordName
     unsized: Dict[
         str, PhotoAsset
     ] = {}  # damaged assets missing resOriginalRes whose name matches a line
+    listed_names = {entry.key for entry in entries}
+    named: Dict[
+        str, PhotoAsset
+    ] = {}  # with --dry-run, assets whose name matches a line (near-match hint)
 
     def consider(asset: PhotoAsset) -> None:
         names = _asset_names(asset)
         size = _asset_size(asset)
+        if dry_run and size is not None and any(name in listed_names for name in names):
+            named[asset._asset_record["recordName"]] = asset
         if size is None:
-            if any(name in wanted_names for name in names):
+            plain = _plain_names(asset)
+            if any(
+                key in plain or key in _suffixed_names(asset.filename, line_size)
+                for key, line_size in wanted
+            ):
                 record_id = asset._asset_record["recordName"]
                 if record_id not in unsized:
                     logger.warning(
@@ -1626,6 +1701,7 @@ def delete_from_list(
 
     dated = [entry for entry in entries if entry.timestamp is not None]
     missing: List[DeleteEntry] = []  # dated entries the search by date did not find
+    suffixed: List[DeleteEntry] = []  # dated entries found only through a size suffix
     if dated:
         # Deleted photos are usually among the newest, so one request for the first page (the newest
         # ~100 assets) answers most lists. Only entries older than that page need the binary search.
@@ -1653,6 +1729,16 @@ def delete_from_list(
             for entry in dated
             if not any(_entry_matches(entry, asset) for asset in seen.values())
         ]
+        # A line that matches only through the size suffix may mean another asset really named like
+        # that, listed out of date order; only the whole library shows whether the line is ambiguous
+        suffixed = [
+            entry
+            for entry in dated
+            if any(
+                _entry_matches(entry, asset) and entry.key not in _plain_names(asset)
+                for asset in seen.values()
+            )
+        ]
 
     read_everything = False
     if len(dated) < len(entries):
@@ -1672,6 +1758,15 @@ def delete_from_list(
             missing[0].size,
         )
         read_everything = True
+    elif suffixed:
+        logger.info(
+            "%d entries match only through a size suffix (first: line %d, %s), reading the whole "
+            "iCloud library to rule out another asset with that name",
+            len(suffixed),
+            suffixed[0].line,
+            suffixed[0].name,
+        )
+        read_everything = True
     if read_everything:
         for scanned, asset in enumerate(album, start=1):
             consider(asset)
@@ -1685,7 +1780,7 @@ def delete_from_list(
         possible_damaged = [
             asset
             for asset in unsized.values()
-            if entry.key in _asset_names(asset)
+            if entry.key in _asset_names(asset, entry.size)
             and (_entry_date_matches(entry, asset) or not asset.has_asset_date)
         ]
         described = f"{entry.name} {entry.size}" + (
@@ -1725,6 +1820,8 @@ def delete_from_list(
         elif len(found) == 0 and not possible_damaged:
             logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
             not_found += 1
+            if dry_run:
+                _log_near_matches(logger, entry, named.values())
         else:
             if possible_damaged:
                 logger.warning(
