@@ -63,7 +63,7 @@ from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, truncate_middle
-from icloudpd.xmp_sidecar import generate_xmp_file
+from icloudpd.xmp_sidecar import SidecarBatch, XMPMetadata, generate_xmp_file
 from pyicloud_ipd.asset_version import add_suffix_to_filename, calculate_version_filename
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
@@ -898,7 +898,34 @@ class Downloader(typing.Protocol):
         /,
         *,
         auto_delete_manifest: AutoDeleteManifest | None = None,
+        sidecars: SidecarBatch | None = None,
     ) -> DownloadResult: ...
+
+
+def write_sidecar(
+    logger: logging.Logger,
+    path: str,
+    master_id: str,
+    record: dict[str, Any] | XMPMetadata,
+    size: AssetVersionSize,
+    dry_run: bool,
+    auto_delete_requested: bool,
+    manifest: AutoDeleteManifest | None,
+) -> bool:
+    """Use the same ownership checks for immediate and batched writes. Return true on creation."""
+    target = path + ".xmp"
+    existed = os.path.lexists(target)
+    write = partial(generate_xmp_file, logger, path, record, dry_run, size)
+    if manifest is not None and not dry_run:
+        try:
+            if not manifest.rewrite_sidecar(master_id, target, write):
+                logger.info("Keeping locally modified XMP sidecar %s", target)
+        except (OSError, ValueError) as error:
+            logger.warning("Could not verify XMP sidecar %s: %s", target, error)
+    elif not auto_delete_requested or not existed or dry_run:
+        # A filtered run needs a recorded fingerprint to rewrite an existing sidecar.
+        write()
+    return not dry_run and not existed and os.path.isfile(target)
 
 
 def download_builder(
@@ -929,6 +956,7 @@ def download_builder(
     video_directory: str | None = None,
     auto_delete_manifest: AutoDeleteManifest | None = None,
     auto_delete_requested: bool = False,
+    sidecars: SidecarBatch | None = None,
 ) -> DownloadResult:
     """Download files, or inspect their selected paths without writing or fetching media."""
 
@@ -1153,30 +1181,19 @@ def download_builder(
             if not inspect_only:
                 if xmp_sidecar_only and not dry_run:
                     os.makedirs(download_dir, exist_ok=True)
-                sidecar_path = download_path + ".xmp"
-                sidecar_existed = os.path.lexists(sidecar_path)
-                write_sidecar = partial(
-                    generate_xmp_file,
+                if sidecars is not None:
+                    sidecars.add(download_path, photo.id, photo._asset_record, download_size)
+                elif write_sidecar(
                     logger,
                     download_path,
+                    photo.id,
                     photo._asset_record,
-                    dry_run,
                     download_size,
-                )
-                if auto_delete_manifest is not None and not dry_run:
-                    try:
-                        if not auto_delete_manifest.rewrite_sidecar(
-                            photo.id, sidecar_path, write_sidecar
-                        ):
-                            logger.info("Keeping locally modified XMP sidecar %s", sidecar_path)
-                    except (OSError, ValueError) as error:
-                        logger.warning("Could not verify XMP sidecar %s: %s", sidecar_path, error)
-                elif not auto_delete_requested or not sidecar_existed or dry_run:
-                    # A filtered run can still create sidecars. Rewriting an
-                    # existing one requires its recorded fingerprint.
-                    write_sidecar()
-                if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
-                    created_paths.append(sidecar_path)
+                    dry_run,
+                    auto_delete_requested,
+                    auto_delete_manifest,
+                ):
+                    created_paths.append(download_path + ".xmp")
 
     # Also download the live photo if present
     if not skip_live_photos and not xmp_sidecar_only:
@@ -1969,6 +1986,8 @@ def core_single_run(
                     )
                     auto_delete_complete = True
                     auto_delete_seen: dict[str, str] = {}
+                    sidecars = SidecarBatch(logger) if user_config.xmp_sidecar else None
+                    sidecars_cancelled = False
 
                     if user_config.prune_orphans:
                         if library_object.library_type != "shared":
@@ -2109,6 +2128,8 @@ def core_single_run(
                         download_photo = partial(
                             downloader, icloud, auto_delete_manifest=auto_delete_manifest
                         )
+                        if sidecars is not None:
+                            download_photo = partial(download_photo, sidecars=sidecars)
 
                         for item in photos_bar:
                             try:
@@ -2299,6 +2320,7 @@ def core_single_run(
                         if status_exchange.get_progress().cancel:
                             auto_delete_complete = False
                             prune_complete = False
+                            sidecars_cancelled = True
                             logger.info("Iteration was cancelled")
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
@@ -2389,6 +2411,40 @@ def core_single_run(
                                 logger.info(message)
                             status_exchange.get_progress().photos_last_message = message
                         status_exchange.get_progress().reset()
+
+                    if sidecars is not None and not sidecars_cancelled:
+                        for path, candidate in sidecars.selected():
+                            if status_exchange.get_progress().cancel:
+                                auto_delete_complete = prune_complete = False
+                                break
+                            created = write_sidecar(
+                                logger,
+                                path,
+                                candidate.master_id,
+                                candidate.metadata,
+                                candidate.size,
+                                user_config.dry_run,
+                                user_config.auto_delete,
+                                auto_delete_manifest,
+                            )
+                            if not created:
+                                continue
+                            # The new file did not exist when the media paths were inventoried.
+                            # Never give an ambiguous sidecar a single deletion owner.
+                            for owner in sidecars.shared_masters.get(path, {candidate.master_id}):
+                                try:
+                                    if (
+                                        auto_delete_manifest is not None
+                                        and owner != candidate.master_id
+                                    ):
+                                        auto_delete_manifest.record_active(owner, (path + ".xmp",))
+                                    if prune_snapshot is not None and prune_complete:
+                                        prune_snapshot.record(owner, (path + ".xmp",))
+                                except (OSError, ValueError) as error:
+                                    logger.warning(
+                                        "Skipping cleanup: cannot track XMP sidecar: %s", error
+                                    )
+                                    auto_delete_complete = prune_complete = False
 
                     if prune_snapshot is not None:
                         if prune_complete:

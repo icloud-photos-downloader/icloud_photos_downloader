@@ -23,6 +23,7 @@ from icloudpd.cli import parse
 from icloudpd.counter import Counter
 from icloudpd.prune import PruneSnapshot, file_record, library_photo_ids, lock_file
 from icloudpd.status import StatusExchange
+from icloudpd.xmp_sidecar import SidecarBatch
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.file_match import FileMatchPolicy
@@ -518,6 +519,7 @@ def downloader_for(
         item: PhotoAsset,
         *,
         auto_delete_manifest: AutoDeleteManifest | None = None,
+        sidecars: SidecarBatch | None = None,
     ) -> DownloadResult:
         target = tmp_path / f"{item.id}.JPG"
         if target.exists():

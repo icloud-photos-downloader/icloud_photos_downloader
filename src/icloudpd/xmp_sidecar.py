@@ -8,6 +8,7 @@ import logging
 import os
 import plistlib
 import zlib
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, TypeVar
@@ -36,10 +37,79 @@ class XMPMetadata(NamedTuple):
     Rating: int | None
 
 
+def metadata_for_version(record: dict[str, Any], size: AssetVersionSize) -> XMPMetadata:
+    metadata = build_metadata(record)
+    if size == AssetVersionSize.ADJUSTED:
+        # The adjusted image is already upright. Applying the edit again rotates it twice.
+        return metadata._replace(Orientation=None)
+    return metadata
+
+
+class Sidecar(NamedTuple):
+    master_id: str
+    record_name: str
+    metadata: XMPMetadata
+    size: AssetVersionSize
+
+
+class SidecarBatch:
+    """Resolve all candidates for a final path before the first write, even across pages."""
+
+    def __init__(self, logger: logging.Logger) -> None:
+        self.logger = logger
+        self.candidates: dict[str, Sidecar] = {}
+        self.conflicts: set[str] = set()
+        self.shared_masters: dict[str, set[str]] = {}
+        self.invalid: set[str] = set()
+
+    def add(
+        self, path: str, master_id: str, record: dict[str, Any], size: AssetVersionSize
+    ) -> None:
+        if path in self.invalid:
+            return
+        try:
+            # Keep only exported metadata, never the full asset, master or signed URLs.
+            name = record.get("recordName")
+            if not isinstance(name, str) or not name:
+                raise ValueError("missing asset record name")
+            candidate = Sidecar(master_id, name, metadata_for_version(record, size), size)
+            previous = self.candidates.get(path)
+            if previous is not None:
+                if previous.master_id != master_id:
+                    self.shared_masters.setdefault(path, {previous.master_id}).add(master_id)
+                if previous.record_name == candidate.record_name:
+                    return
+                # Only compare rendered documents on collisions. Some fields are omitted
+                # or normalized during serialization (e.g. invalid XML characters).
+                if path not in self.conflicts and ElementTree.tostring(
+                    generate_xml(previous.metadata)
+                ) != ElementTree.tostring(generate_xml(candidate.metadata)):
+                    self.conflicts.add(path)
+                if previous.record_name < candidate.record_name:
+                    return
+            self.candidates[path] = candidate
+        except Exception as error:
+            self.invalid.add(path)
+            self.candidates.pop(path, None)
+            self.logger.warning("Could not prepare XMP sidecar %s.xmp: %s", path, error)
+
+    def selected(self) -> Iterator[tuple[str, Sidecar]]:
+        for path, candidate in self.candidates.items():
+            if path in self.conflicts:
+                if os.path.lexists(path + ".xmp"):
+                    self.logger.warning("Conflicting XMP metadata: keeping existing %s.xmp", path)
+                    continue
+                self.logger.warning(
+                    "Conflicting XMP metadata for %s.xmp: using the lowest asset record name", path
+                )
+            yield path, candidate
+        self.candidates.clear()
+
+
 def generate_xmp_file(
     logger: logging.Logger,
     download_path: str,
-    asset_record: dict[str, Any],
+    asset_record: dict[str, Any] | XMPMetadata,
     dry_run: bool,
     version_size: AssetVersionSize,
     write_content: Callable[[bytes], None] | None = None,
@@ -78,11 +148,11 @@ def generate_xmp_file(
     if can_write_file:
         # a sidecar is extra metadata: failing to write one must not stop the download run
         try:
-            xmp_metadata: XMPMetadata = build_metadata(asset_record)
-            if version_size == AssetVersionSize.ADJUSTED:
-                # the orientation is read from the edit data, and the adjusted file is already
-                # rendered upright: repeating it makes viewers rotate the photo a second time
-                xmp_metadata = xmp_metadata._replace(Orientation=None)
+            xmp_metadata = (
+                asset_record
+                if isinstance(asset_record, XMPMetadata)
+                else metadata_for_version(asset_record, version_size)
+            )
             xml_doc: ElementTree.Element = generate_xml(xmp_metadata)
             if not dry_run:
                 # Write the XML to the file

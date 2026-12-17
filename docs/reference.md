@@ -900,6 +900,16 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Exports additional data as XMP sidecar files (default: don't export).
 
+    Two entries in Photos can share one original and the same sidecar path, even with
+    `--file-match-policy name-id7`. If their exported metadata differs, icloudpd warns
+    once per path and keeps the existing sidecar unchanged. If it is missing, the entry
+    with the lexicographically lowest iCloud asset record name supplies the metadata.
+    Identical metadata is written at most once per path. This also applies to
+    [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
+
+    Sidecars are written after listing the selected items. A filtered run can only
+    detect conflicts among entries included in that run.
+
     ```{versionadded} 1.25.0
     ```
 
