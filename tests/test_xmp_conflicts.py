@@ -64,7 +64,13 @@ def shared(order: tuple[int, ...], page_size: int = 1) -> list[PhotoAsset]:
     return items
 
 
-def sync(directory: Path, items: list[PhotoAsset], *flags: str) -> int:
+def sync(
+    directory: Path,
+    items: list[PhotoAsset],
+    *flags: str,
+    exchange: StatusExchange | None = None,
+    listing: Iterator[PhotoAsset] | None = None,
+) -> int:
     global_config, users = parse(
         [
             "--username",
@@ -79,11 +85,179 @@ def sync(directory: Path, items: list[PhotoAsset], *flags: str) -> int:
     )
     client = mock.MagicMock()
     current = library(*items)
+    if listing is not None:
+        current.all.__iter__.side_effect = lambda: listing
     if users[0].prune_orphans:
         current.library_type = "shared"
     client.photos.private_libraries = {users[0].library: current}
     with mock.patch("icloudpd.base.authenticator", return_value=client):
-        return _process_all_users_once(global_config, users, LOGGER, StatusExchange())
+        return _process_all_users_once(global_config, users, LOGGER, exchange or StatusExchange())
+
+
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_sidecar_is_on_disk_before_icloud_delete_and_survives_cancel(
+    tmp_path: Path, delete: tuple[str, ...]
+) -> None:
+    exchange = StatusExchange()
+
+    def cancel_after_delete(*_args: object) -> bool:
+        (target,) = tmp_path.rglob("*.xmp")
+        assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
+        exchange.get_progress().cancel = True
+        return True
+
+    with mock.patch("icloudpd.base.delete_photo", side_effect=cancel_after_delete) as remove:
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete, exchange=exchange) == 0
+    remove.assert_called_once()
+    assert len(list(tmp_path.rglob("*.xmp"))) == 1
+
+
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+@pytest.mark.parametrize(
+    "failure", ["icloudpd.xmp_sidecar.generate_xml", "pathlib.Path.write_bytes"]
+)
+def test_missing_sidecar_after_write_failure_prevents_icloud_delete(
+    tmp_path: Path, delete: tuple[str, ...], failure: str
+) -> None:
+    with (
+        mock.patch(failure, side_effect=OSError("disk full")) as fail,
+        mock.patch("icloudpd.base.delete_photo") as remove,
+    ):
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete) == 0
+    fail.assert_called_once()
+    remove.assert_not_called()
+    assert list(tmp_path.rglob("*.JPG"))
+    assert not list(tmp_path.rglob("*.xmp"))
+
+
+@pytest.mark.parametrize("mode", ["--xmp-sidecar", "--xmp-sidecar-only"])
+def test_interrupted_listing_keeps_completed_sidecars(tmp_path: Path, mode: str) -> None:
+    items = shared((0, 1))
+
+    def interrupted() -> Iterator[PhotoAsset]:
+        yield items[0]
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        sync(tmp_path, items, mode, listing=interrupted())
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
+
+
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_later_entry_cannot_overwrite_the_xmp_of_a_deleted_asset(
+    tmp_path: Path, delete: tuple[str, ...]
+) -> None:
+    items = shared((1, 0))
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert sync(tmp_path, items, "--xmp-sidecar", *delete) == 0
+    remove.assert_called_once()
+    assert remove.call_args.args[2] is items[0]
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") is None
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_cloud_delete_requires_existing_xmp_to_match_on_disk(tmp_path: Path, same: bool) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    items = shared((1,) if same else (0,))
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert sync(tmp_path, items, "--xmp-sidecar", "--delete-after-download") == 0
+    assert remove.call_count == int(same)
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == (None if same else "5")
+
+
+@pytest.mark.parametrize("limit", ["--recent", "--until-found"])
+def test_filtered_run_does_not_replace_a_conflicting_sidecar(tmp_path: Path, limit: str) -> None:
+    assert sync(tmp_path, shared((0, 1)), "--xmp-sidecar") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    before = target.read_bytes(), target.stat().st_mtime_ns
+    assert sync(tmp_path, shared((1, 0)), "--xmp-sidecar", limit, "1") == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+    assert sync(tmp_path, shared((1, 0)), "--xmp-sidecar") == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_edit_between_entries_survives_lower_record_name(tmp_path: Path, existing: bool) -> None:
+    items = shared((1, 0))
+    if existing:
+        assert sync(tmp_path, items[:1], "--xmp-sidecar") == 0
+    edited = b""
+
+    def edit_after_first() -> Iterator[PhotoAsset]:
+        nonlocal edited
+        yield items[0]
+        (target,) = tmp_path.rglob("*.xmp")
+        edited = target.read_bytes() + b"\n<!-- local edit -->"
+        target.write_bytes(edited)
+        yield items[1]
+
+    assert sync(tmp_path, items, "--xmp-sidecar", listing=edit_after_first()) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    assert target.read_bytes() == edited
+
+
+def test_local_edit_before_refresh_survives_even_without_a_conflict(tmp_path: Path) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    edited = target.read_bytes() + b"\n<!-- changed during listing -->"
+    items = shared((0,))
+
+    def edit_after_listing() -> Iterator[PhotoAsset]:
+        yield from items
+        target.write_bytes(edited)
+
+    assert sync(tmp_path, items, "--xmp-sidecar-only", listing=edit_after_listing()) == 0
+    assert target.read_bytes() == edited
+
+
+@pytest.mark.parametrize("kind", ["linked", "other-tool", "invalid"])
+def test_refresh_does_not_replace_an_unsafe_or_foreign_xmp(tmp_path: Path, kind: str) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    if kind == "linked":
+        (tmp_path / "second-name").hardlink_to(target)
+    elif kind == "other-tool":
+        target.write_bytes(target.read_bytes().replace(b"icloudpd ", b"editor "))
+    else:
+        target.write_bytes(b"<incomplete")
+    before = target.read_bytes(), target.stat().st_mtime_ns
+    assert sync(tmp_path, shared((0,)), "--xmp-sidecar-only") == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("limit", [("--recent", "1"), ("--album", "Favorites")])
+def test_filtered_sidecar_only_creates_missing_but_preserves_existing(
+    tmp_path: Path, limit: tuple[str, ...]
+) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only", *limit) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    before = target.read_bytes(), target.stat().st_mtime_ns
+    assert sync(tmp_path, shared((0,)), "--xmp-sidecar-only", *limit) == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+
+
+def test_existing_xmp_is_unchanged_while_waiting_for_a_late_conflict(tmp_path: Path) -> None:
+    assert sync(tmp_path, shared((0,)), "--xmp-sidecar") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    original = target.read_bytes(), target.stat().st_mtime_ns
+    items = shared((1, 0))
+
+    def second_page() -> Iterator[PhotoAsset]:
+        yield items[0]
+        assert (target.read_bytes(), target.stat().st_mtime_ns) == original
+        yield items[1]
+
+    assert sync(tmp_path, items, "--xmp-sidecar", listing=second_page()) == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == original
 
 
 @pytest.mark.parametrize("policy", list(FileMatchPolicy))
@@ -121,6 +295,18 @@ def test_identical_and_repeated_entries_write_once(
         assert sync(tmp_path, [*items, items[0]], "--xmp-sidecar") == 0
         writer.assert_called_once()
     assert "Conflicting XMP" not in caplog.text
+
+
+def test_lowest_name_is_retained_even_when_the_first_two_exports_match(tmp_path: Path) -> None:
+    items = shared((2, 0, 1), 2)
+    # A2 and A0 agree. A1 must not displace A0 just because it sorts before A2.
+    for item in items:
+        item._asset_record["fields"]["isFavorite"]["value"] = int(
+            item._asset_record["recordName"] == "A1"
+        )
+    assert sync(tmp_path, items, "--xmp-sidecar") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") is None
 
 
 def test_dry_run_chooses_once_without_writing(
@@ -181,8 +367,14 @@ def test_distinct_masters_are_both_tracked(tmp_path: Path, cleanup: str) -> None
     assert tracked["M0"][key] == tracked["M1"][key] == file_record(target)
 
 
-def test_invalid_record_never_overwrites_a_candidate(tmp_path: Path) -> None:
-    items = shared((0, 1, 2), 2)
-    items[1]._asset_record.pop("recordName")
+@pytest.mark.parametrize("invalid", [0, 1])
+def test_invalid_record_freezes_the_sidecar(tmp_path: Path, invalid: int) -> None:
+    items = shared((2, 1, 0), 2)
+    items[invalid]._asset_record.pop("recordName")
     assert sync(tmp_path, items, "--xmp-sidecar-only") == 0
-    assert not list(tmp_path.rglob("*.xmp"))
+    if invalid == 0:
+        assert not list(tmp_path.rglob("*.xmp"))
+    else:
+        # A2 was already written. Neither the invalid record nor A0 can replace it.
+        (target,) = tmp_path.rglob("*.xmp")
+        assert ElementTree.parse(target).findtext(".//{*}Rating") is None

@@ -900,15 +900,24 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Exports additional data as XMP sidecar files (default: don't export).
 
-    Two entries in Photos can share one original and the same sidecar path, even with
-    `--file-match-policy name-id7`. If their exported metadata differs, icloudpd warns
-    once per path and keeps the existing sidecar unchanged. If it is missing, the entry
-    with the lexicographically lowest iCloud asset record name supplies the metadata.
-    Identical metadata is written at most once per path. This also applies to
+    icloudpd writes a missing sidecar as it processes each item, so an interruption
+    leaves the sidecars for completed items in place. These rules also apply to
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
-    Sidecars are written after listing the selected items. A filtered run can only
-    detect conflicts among entries included in that run.
+    Two Photos entries can share one original and the same sidecar path, even with
+    `--file-match-policy name-id7`. If their exported metadata differs, icloudpd warns
+    once per path. It preserves any sidecar that existed before the run. For a new
+    sidecar, the lexicographically lowest iCloud asset record name wins. A later
+    entry can only replace a new sidecar if it is still unchanged.
+
+    Existing sidecars are refreshed after an unfiltered listing, once icloudpd can
+    rule out conflicts. Filters such as `--recent`, `--until-found` and `--album`
+    can hide a conflicting entry, so filtered runs only create missing sidecars.
+
+    With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
+    the item in iCloud if it cannot verify the requested XMP on disk at deletion time.
+    This includes a pending metadata change to an existing sidecar. Once an item
+    has been deleted from iCloud, its sidecar is protected for the rest of the run.
 
     ```{versionadded} 1.25.0
     ```
