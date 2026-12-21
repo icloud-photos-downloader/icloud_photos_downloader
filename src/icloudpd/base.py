@@ -1553,6 +1553,8 @@ def _rank_date(
     page = copy.copy(album)
     page.offset = rank
     page.page_size = 1
+    # the date at exactly this position, without looking past it
+    page.max_skipped_positions = 0
     asset = next(page.photos, None)
     date = None if asset is None else asset.asset_date.timestamp()
     if cache is not None:
@@ -2313,9 +2315,24 @@ def core_single_run(
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
                             )
+                        elif skipped_positions:
+                            # the items there were not downloaded; the run goes on past them so
+                            # the rest is, but it isn't complete (#1562)
+                            auto_delete_complete = False
+                            prune_complete = False
+                            listing_incomplete = True
+                            where = f"album {photo_album}" if str(photo_album) else "the library"
+                            message = (
+                                f"iCloud returned nothing at {skipped_positions} position(s) in "
+                                f"{where}, so those items were not downloaded; the "
+                                f"{photos_counter} items around them were listed. Run icloudpd "
+                                "again to download the rest"
+                            )
+                            logger.error(message)
+                            status_exchange.get_progress().photos_last_message = message
                         elif (
                             listed_everything
-                            and photos_counter + skipped_positions < album_size
+                            and photos_counter < album_size
                             and _listing_ended_early(
                                 logger, photo_album, album_size - deleted_in_album
                             )
@@ -2332,34 +2349,7 @@ def core_single_run(
                             logger.error(message)
                             status_exchange.get_progress().photos_last_message = message
                         else:
-                            if skipped_positions:
-                                # the items at those positions were not downloaded, and a
-                                # listing without them can't show what is missing from iCloud
-                                auto_delete_complete = False
-                                prune_complete = False
-                                where = (
-                                    f"album {photo_album}" if str(photo_album) else "the library"
-                                )
-                                skipped = [
-                                    option
-                                    for option, used in (
-                                        ("--auto-delete", user_config.auto_delete),
-                                        ("--prune-orphans", user_config.prune_orphans),
-                                    )
-                                    if used
-                                ]
-                                logger.warning(
-                                    "iCloud returned nothing at %d position(s) in %s and listed "
-                                    "the other %d items; the items at those positions were "
-                                    "not downloaded%s",
-                                    skipped_positions,
-                                    where,
-                                    photos_counter,
-                                    f"; {' and '.join(skipped)} skipped for this run"
-                                    if skipped
-                                    else "",
-                                )
-                            elif listed_everything and photos_counter < album_size:
+                            if listed_everything and photos_counter < album_size:
                                 # asking again returned nothing more: iCloud counts assets
                                 # that it doesn't list, so this is not an early end (#1523)
                                 auto_delete_complete = False
@@ -2423,14 +2413,6 @@ def core_single_run(
                                     "missing"
                                 )
                                 logger.warning(message)
-                            elif skipped_positions:
-                                # the items at the skipped positions were not downloaded (#1562)
-                                message = (
-                                    f"All {photo_video_phrase} that iCloud listed have been "
-                                    f"downloaded; iCloud returned nothing at {skipped_positions} "
-                                    "position(s)"
-                                )
-                                logger.info(message)
                             else:
                                 message = f"All {photo_video_phrase} have been downloaded"
                                 logger.info(message)

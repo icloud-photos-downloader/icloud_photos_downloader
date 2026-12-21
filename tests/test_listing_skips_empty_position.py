@@ -122,16 +122,46 @@ class ListingSkipsEmptyPositionTestCase(TestCase):
         self.assertEqual([f"A{i}" for i in range(5)], names(album))
         self.assertEqual([5, 6, 7], list(album.skipped_positions))
 
-    def test_failed_count_ends_the_listing_as_before(self) -> None:
+    def test_failed_count_fails_the_listing(self) -> None:
+        # like a failing page request; the run reports it instead of treating it as the end
         album = FakeAlbum(10, holes=[4])
         album.count_fails = True
-        with self.assertLogs("pyicloud_ipd.services.photos", level="DEBUG") as logs:
-            got = names(album)
-        self.assertEqual(["A0", "A1", "A2", "A3"], got)
+        with self.assertRaises(ConnectionError):
+            names(album)
+
+    def test_count_from_before_the_listing_is_used(self) -> None:
+        album = FakeAlbum(10, holes=[4])
+        album.last_count = 10
+        album.count_fails = True
+        self.assertEqual(9, len(names(album)))
+
+    def test_count_too_high_after_deletes_skips_nothing(self) -> None:
+        # the count from before the listing still includes 2 deleted items: nothing is
+        # returned at its last position, so the listing ends at the empty page as before
+        album = FakeAlbum(10, holes=[4], listed=8)
+        album.last_count = 10
+        self.assertEqual(["A0", "A1", "A2", "A3"], names(album))
         self.assertEqual([], list(album.skipped_positions))
-        self.assertIn(
-            "Looking past an empty page failed", [record.getMessage() for record in logs.records]
-        )
+
+    def test_masters_from_a_page_without_assets_are_kept(self) -> None:
+        # a page that returns only the master of the next asset must not lose it
+        class Album(FakeAlbum):
+            def photos_request(self) -> Any:
+                response = super().photos_request()
+                if self.offset == 1:
+                    master = {"recordType": "CPLMaster", "recordName": "M2", "fields": {}}
+                    return FakeResponse({"records": [master]})
+                if self.offset == 2:
+                    # the asset comes without its master, which came on the page before
+                    records = response.json()["records"]
+                    return FakeResponse(
+                        {"records": [r for r in records if r["recordType"] == "CPLAsset"]}
+                    )
+                return response
+
+        album = Album(4, holes=[1], page_size=1)
+        self.assertEqual(["A0", "A2", "A3"], names(album))
+        self.assertEqual([1], list(album.skipped_positions))
 
     def test_each_listing_starts_without_skipped_positions(self) -> None:
         album = FakeAlbum(6, holes=[2], page_size=2)
@@ -151,8 +181,8 @@ class ListingSkipsEmptyPositionTestCase(TestCase):
 
 class RunWithEmptyPositionTestCase(TestCase):
     def test_run_lists_past_the_empty_position(self) -> None:
-        """A run lists the items after the empty position, says what it skipped, and doesn't
-        report an early end"""
+        """A run lists the items after the empty position and reports what it skipped as an
+        error"""
         import datetime
         import inspect
         import os
@@ -198,21 +228,17 @@ class RunWithEmptyPositionTestCase(TestCase):
                 ],
             )
 
-        self.assertEqual(0, result.exit_code)
+        # the item at the empty position was not downloaded, so the run isn't complete
+        self.assertEqual(1, result.exit_code)
         self.assertIn(
-            "iCloud returned nothing at 1 position(s) in the library and listed the other 2 "
-            "items; the items at those positions were not downloaded",
+            "iCloud returned nothing at 1 position(s) in the library, so those items were not "
+            "downloaded; the 2 items around them were listed. Run icloudpd again to download "
+            "the rest",
             result.output,
         )
-        self.assertIn(
-            "All photos that iCloud listed have been downloaded; iCloud returned nothing at 1 "
-            "position(s)",
-            result.output,
-        )
-        self.assertNotIn("All photos have been downloaded", result.output)
+        self.assertNotIn("have been downloaded", result.output)
         self.assertNotIn("IMG_7408", result.output)
         self.assertIn("IMG_7407.JPG already exists", result.output)
         self.assertNotIn("the listing ended early", result.output)
-        self.assertNotIn("Asking again", result.output)
         # 0, the empty 1, the look at the last counted position 2, then 2 and the end at 3
         self.assertEqual([0, 1, 2, 2, 3], requested_offsets)

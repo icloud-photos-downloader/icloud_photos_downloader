@@ -785,6 +785,8 @@ class PhotoAlbum:
     max_skipped_positions = 10
     # positions the last listing skipped because iCloud returned nothing there (#1562)
     skipped_positions: Sequence[int] = ()
+    # the count iCloud gave last, so a listing can look past an empty page without asking again
+    last_count: int | None = None
 
     def __init__(
         self,
@@ -829,7 +831,9 @@ class PhotoAlbum:
         )
         response = request.json()
 
-        return int(response["batch"][0]["records"][0]["fields"]["itemCount"]["value"])
+        count = int(response["batch"][0]["records"][0]["fields"]["itemCount"]["value"])
+        self.last_count = count
+        return count
 
     # Perform the request in a separate method so that we
     # can mock it to test session errors.
@@ -892,13 +896,11 @@ class PhotoAlbum:
                 # more should follow and iCloud returns an asset at the last counted position;
                 # otherwise this is the end, or a count with items iCloud never lists (#1523)
                 if skipped_in_a_row == 0:
-                    try:
-                        count = len(self)
-                        more_follow = self.offset < count and self._asset_at(count - 1)
-                    except Exception:
-                        logger.debug("Looking past an empty page failed", exc_info=True)
-                        break
-                    if not more_follow:
+                    # the count from before the listing; after deletes it can be too high, and
+                    # then nothing is returned at its last position, so nothing is skipped. A
+                    # failing request here fails the listing, like any other page request
+                    count = self.last_count if self.last_count is not None else len(self)
+                    if self.offset >= count or not self._asset_at(count - 1):
                         break
                 elif self.offset >= count:
                     break
@@ -910,6 +912,8 @@ class PhotoAlbum:
                 )
                 skipped.append(self.offset)
                 skipped_in_a_row += 1
+                # keep masters a page without assets returned, for the assets after it
+                previous_master_records = {**previous_master_records, **master_records}
                 self.increment_offset(1)
                 continue
             skipped_in_a_row = 0

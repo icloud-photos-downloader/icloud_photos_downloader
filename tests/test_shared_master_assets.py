@@ -38,6 +38,8 @@ class FakeAlbum(PhotoAlbum):
         self, assets: List[Dict[str, Any]], page_size: int, masters_once: bool = False
     ) -> None:
         self.assets = assets
+        # the count iCloud gives before the listing
+        self.last_count = len(assets)
         self.page_size = page_size
         self.offset = 0
         self.requests = 0
@@ -107,9 +109,6 @@ class PageWithoutAssetsTestCase(TestCase):
         # the listing stops at a page without CPLAsset records; the log says what that page held,
         # with record types only (#1562)
         class Album(FakeAlbum):
-            def __len__(self) -> int:
-                return len(self.assets)
-
             def photos_request(self) -> Any:
                 if self.offset < 2:
                     return super().photos_request()

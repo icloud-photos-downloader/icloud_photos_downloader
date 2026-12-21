@@ -58,6 +58,8 @@ class IncompleteListingTestCase(TestCase):
     def test_listing_that_ends_early_is_an_error(self) -> None:
         with (
             mock.patch.object(PhotoAlbum, "__len__", return_value=3),
+            # nothing at the last counted position, so the listing doesn't look past its end
+            mock.patch.object(PhotoAlbum, "_asset_at", return_value=False),
             mock.patch("icloudpd.base._listing_ended_early", return_value=True) as ended_early,
         ):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
@@ -73,6 +75,8 @@ class IncompleteListingTestCase(TestCase):
     def test_count_with_items_icloud_does_not_list_is_not_an_error(self) -> None:
         with (
             mock.patch.object(PhotoAlbum, "__len__", return_value=3),
+            # nothing at the last counted position, so the listing doesn't look past its end
+            mock.patch.object(PhotoAlbum, "_asset_at", return_value=False),
             mock.patch("icloudpd.base._listing_ended_early", return_value=False),
         ):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
