@@ -26,11 +26,11 @@ def autodelete_photos(
     manifest: AutoDeleteManifest,
     *,
     cancelled: Callable[[], bool] | None = None,
-    listing_ended_early: Callable[[PhotoAlbum, int, set[str]], bool] | None = None,
+    listing_ended_early: Callable[[PhotoAlbum, int, str | None], bool] | None = None,
 ) -> None:
     """Process unchanged, uniquely owned files after two complete absence observations.
 
-    `listing_ended_early(album, count, listed)` asks iCloud again where a short Recently
+    `listing_ended_early(album, count, first_listed)` asks iCloud again where a short Recently
     Deleted listing stopped; without it, a short listing is refused."""
     manifest.validate_generation()
     if not manifest.has_previous_generation:
@@ -66,7 +66,8 @@ def autodelete_photos(
         # iCloud's count can include items it never lists (#1523, #1562). Only listed items
         # are matched to local files, so those only mean fewer deletions; but a listing that
         # stopped while iCloud still returns new items there was interrupted, and is refused
-        if listing_ended_early is None or listing_ended_early(album, expected_count, record_names):
+        first_listed = recently_deleted[0]._asset_record["recordName"] if recently_deleted else None
+        if listing_ended_early is None or listing_ended_early(album, expected_count, first_listed):
             raise ValueError(
                 "incomplete or changing Recently Deleted listing: iCloud counts "
                 f"{expected_count} items but listed {len(recently_deleted)}, and the listing "

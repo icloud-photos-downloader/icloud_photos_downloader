@@ -103,7 +103,7 @@ def test_count_with_items_icloud_never_lists_passes_the_checks(
             cancelled=lambda: True,
             listing_ended_early=asked,
         )
-    asked.assert_called_once_with(album, 183, {f"a{i}" for i in range(176)})
+    asked.assert_called_once_with(album, 183, "a0")
     assert "iCloud counts 183 items in Recently Deleted but lists 176" in caplog.text
 
 

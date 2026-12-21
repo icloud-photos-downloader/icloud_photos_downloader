@@ -329,6 +329,7 @@ def test_incomplete_runs_never_delete_or_advance(
             exchange.get_progress().cancel = True
 
         current.recently_deleted.__iter__.side_effect = cancel_deleted
+    # asking again finds more, so a short Recently Deleted listing was interrupted
     with mock.patch("icloudpd.base._listing_ended_early", return_value=True):
         assert run(tmp_path, current, exchange=exchange) == (1 if failure == "partial" else 0)
     assert manifest_path(tmp_path).read_bytes() == before
@@ -368,11 +369,11 @@ def test_recently_deleted_counting_items_it_never_lists_still_deletes(
     assert not (tmp_path / "data/2018/07/12/photo.JPG").exists()
     assert (tmp_path / "data/2018/07/12/kept.JPG").exists()
     assert "counts 2 items in Recently Deleted but lists 1" in caplog.text
-    # asked with the Recently Deleted album, its count and the record names it listed
-    album, size, listed = ended_early.call_args.args[1:]
+    # asked with the Recently Deleted album, its count and the first asset it listed
+    album, size, first_listed = ended_early.call_args.args[1:]
     assert album is current.recently_deleted
     assert size == 2
-    assert listed == {"removed"}
+    assert first_listed == "removed"
 
 
 @pytest.mark.parametrize("failure", ["download", "force-size", "missing-original"])
