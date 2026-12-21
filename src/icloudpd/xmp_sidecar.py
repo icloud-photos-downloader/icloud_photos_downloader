@@ -9,17 +9,17 @@ import logging
 import os
 import plistlib
 import stat
-import tempfile
 import zlib
-from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
-from io import BufferedReader
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, TypeVar
 from xml.etree import ElementTree
 
 from foundation import version_info
 from pyicloud_ipd.version_size import AssetVersionSize
+
+if TYPE_CHECKING:
+    from icloudpd.prune import PruneSnapshot
 
 exif_tool = None
 
@@ -61,53 +61,69 @@ class Sidecar(NamedTuple):
     master_id: str
     record_name: str
     digest: bytes
-    protected: bool
+    protected: bool = False
 
 
-class PendingUpdate(NamedTuple):
-    size: AssetVersionSize
-    original: bytes
-    offset: int | None
-    length: int
-
-
-def open_sidecar(target: Path) -> BufferedReader:
+def check_sidecar(target: Path) -> None:
     info = target.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError(f"unsafe XMP destination {target}")
-    return target.open("rb")
 
 
 def sidecar_digest(target: Path) -> bytes:
-    with open_sidecar(target) as source:
+    check_sidecar(target)
+    with target.open("rb") as source:
         return hashlib.file_digest(source, "sha256").digest()
 
 
 class SidecarTracker:
-    """Write missing XMPs immediately. Only an existing file needs a conflict check before refresh."""
+    """Select the lowest asset record name seen for each output path in this run."""
 
-    def __init__(self, logger: logging.Logger, refresh: bool, dry_run: bool) -> None:
+    def __init__(
+        self,
+        logger: logging.Logger,
+        dry_run: bool,
+        *,
+        prune: PruneSnapshot | None = None,
+    ) -> None:
         self.logger = logger
-        self.refresh = refresh
         self.dry_run = dry_run
+        self.prune = prune
         self._seen: dict[str, Sidecar] = {}
         self._conflicts: set[str] = set()
-        self._invalid: set[str] = set()
-        self.shared_masters: dict[str, set[str]] = {}
-        # A later page may veto an update. Bound the XML buffer independently of
-        # library size and never store the raw iCloud records or signed URLs.
-        self._pending: dict[str, PendingUpdate] = {}
-        # core_single_run closes the buffer in its finally block, including on retries.
-        self._buffer = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)  # noqa: SIM115
+        self._failed: set[str] = set()
+        self.cleanup_owners: dict[str, set[str]] = {}
 
-    def close(self) -> None:
-        self._buffer.close()
+    def _keep_sidecar(self, path: str, master_id: str, digest: bytes) -> bool:
+        target = Path(path + ".xmp")
+        if not os.path.lexists(target):
+            return False
+        check_sidecar(target)
+        if self.prune is None:
+            return False
+
+        # A tracked local edit stays protected. An untracked sidecar can still
+        # be refreshed by its original tool without enrolling it in pruning.
+        tracked = self.prune.tracked_sidecar(master_id, target)
+        if tracked is None:
+            return False
+        if sidecar_digest(target).hex() != tracked["sha256"]:
+            return True
+        if digest.hex() != tracked["sha256"]:
+            self.cleanup_owners[path] = {master_id}
+        return False
 
     def add(
-        self, path: str, master_id: str, record: dict[str, Any], size: AssetVersionSize
+        self,
+        path: str,
+        master_id: str,
+        record: dict[str, Any],
+        size: AssetVersionSize,
+        *,
+        keep_existing: bool = False,
     ) -> tuple[str, bytes] | None:
         """Return the original owner and bytes to install now, or None to leave the file alone."""
-        if path in self._invalid:
+        if path in self._failed:
             return None
         target = Path(path + ".xmp")
         try:
@@ -118,30 +134,18 @@ class SidecarTracker:
             digest = hashlib.sha256(content).digest()
             previous = self._seen.get(path)
             if previous is None:
-                existed = os.path.lexists(target)
-                self._seen[path] = Sidecar(master_id, name, digest, existed)
-                if not existed:
-                    return master_id, content
-                if self.refresh and not self.dry_run:
-                    original = sidecar_digest(target)
-                    # Reuse the on-disk bytes for an unchanged candidate. Only
-                    # changed metadata needs space in the temporary buffer.
-                    offset = None
-                    if original != digest:
-                        offset = self._buffer.tell()
-                        self._buffer.write(content)
-                    self._pending[path] = PendingUpdate(size, original, offset, len(content))
-                return None
+                protected = keep_existing or self._keep_sidecar(path, master_id, digest)
+                self._seen[path] = Sidecar(master_id, name, digest, protected)
+                return None if protected else (master_id, content)
 
             if not previous.protected and (
                 previous.master_id != master_id or previous.digest != digest
             ):
-                self.shared_masters.setdefault(path, {previous.master_id}).add(master_id)
+                self.cleanup_owners.setdefault(path, {previous.master_id}).add(master_id)
             if previous.record_name == name:
                 return None
             if previous.digest != digest and path not in self._conflicts:
                 self._conflicts.add(path)
-                self._pending.pop(path, None)
                 if previous.protected:
                     self.logger.warning("Conflicting XMP metadata: keeping existing %s", target)
                 else:
@@ -157,56 +161,39 @@ class SidecarTracker:
                 self._seen[path] = previous._replace(record_name=name)
                 return None
             if not self.dry_run and sidecar_digest(target) != previous.digest:
-                raise ValueError("sidecar changed since this run created it")
+                raise ValueError("sidecar changed since this run wrote it")
             self._seen[path] = previous._replace(record_name=name, digest=digest)
             return previous.master_id, content
-        except Exception as error:
-            self._invalid.add(path)
-            self._pending.pop(path, None)
+        except (KeyError, OSError, OverflowError, TypeError, ValueError) as error:
+            self._failed.add(path)
             self.logger.warning("Could not prepare XMP sidecar %s: %s", target, error)
             return None
 
-    def updates(self) -> Iterator[tuple[str, str, bytes, AssetVersionSize]]:
-        """Only refresh unambiguous sidecars that have not changed during the scan."""
-        for path, update in self._pending.items():
-            try:
-                target = Path(path + ".xmp")
-                if update.offset is None:
-                    with open_sidecar(target) as current:
-                        content = current.read(update.length + 1)
-                else:
-                    if sidecar_digest(target) != update.original:
-                        raise ValueError("sidecar changed during the scan")
-                    self._buffer.seek(update.offset)
-                    content = self._buffer.read(update.length)
-                seen = self._seen[path]
-                if hashlib.sha256(content).digest() != seen.digest:
-                    raise ValueError("sidecar changed or incomplete XMP update")
-                yield path, seen.master_id, content, update.size
-            except (OSError, ValueError) as error:
-                self.logger.warning("Keeping existing XMP sidecar %s.xmp: %s", path, error)
+    def write_failed(self, path: str) -> None:
+        self._failed.add(path)
 
-    def matches(self, path: str) -> bool:
-        """Check what is actually on disk before relying on the sidecar."""
-        try:
-            return (
-                path not in self._invalid
-                and sidecar_digest(Path(path + ".xmp")) == self._seen[path].digest
-            )
-        except (KeyError, OSError, ValueError):
-            return False
+    def verified_writer(self, path: str) -> str:
+        """Check the final bytes before attributing a file to its cleanup owners."""
+        writer = self._seen[path]
+        if path in self._failed or sidecar_digest(Path(path + ".xmp")) != writer.digest:
+            raise ValueError("XMP changed during the scan")
+        return writer.master_id
 
     def can_delete(self, paths: tuple[str, ...]) -> bool:
-        media = [p.removesuffix(".xmp") for p in paths if p.endswith(".xmp")]
-        return bool(media) and all(p not in self._conflicts and self.matches(p) for p in media)
+        """A deliberately preserved third-party XMP is not a failed write."""
+        media = (p.removesuffix(".xmp") for p in paths if p.endswith(".xmp"))
+        return all(p not in self._conflicts and p not in self._failed for p in media)
+
+    def preserve(self, path: str) -> None:
+        """A skipped write must not be mistaken for an icloudpd-owned refresh."""
+        self._seen[path] = self._seen[path]._replace(protected=True)
+        self.cleanup_owners.pop(path, None)
 
     def protect_deleted(self, paths: tuple[str, ...]) -> None:
         """A later entry must not replace the only metadata left for a deleted item."""
         for path in paths:
             if path.endswith(".xmp"):
-                media = path.removesuffix(".xmp")
-                self._seen[media] = self._seen[media]._replace(protected=True)
-                self._pending.pop(media, None)
+                self.preserve(path.removesuffix(".xmp"))
 
 
 def generate_xmp_file(
@@ -248,23 +235,24 @@ def generate_xmp_file(
     #                 asset_record["fields"][k]['decoded'] = base64.b64decode(asset_record['fields'][k]['value']).decode("utf-8")
     # json.dump(asset_record["fields"],         open(download_path + ".ar.json", "w"),         indent=4,        default=str,        sort_keys=True)
 
-    if can_write_file:
-        # a sidecar is extra metadata: failing to write one must not stop the download run
+    if not can_write_file or dry_run:
+        return None
+
+    if isinstance(asset_record, bytes):
+        content = asset_record
+    else:
         try:
-            content = (
-                asset_record
-                if isinstance(asset_record, bytes)
-                else render_xmp(asset_record, version_size)
-            )
-            if not dry_run:
-                if write_content is None:
-                    Path(sidecar_path).write_bytes(content)
-                else:
-                    write_content(content)
-                return content
-        except Exception as e:
-            logger.warning(f"Could not write XMP sidecar {sidecar_path}: {e}")
-    return None
+            content = render_xmp(asset_record, version_size)
+        except Exception as error:
+            logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
+            return None
+
+    # Let the caller distinguish an actual I/O failure from a preserved sidecar.
+    if write_content is None:
+        Path(sidecar_path).write_bytes(content)
+    else:
+        write_content(content)
+    return content
 
 
 T = TypeVar("T")

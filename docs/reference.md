@@ -900,24 +900,26 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Exports additional data as XMP sidecar files (default: don't export).
 
-    icloudpd writes a missing sidecar as it processes each item, so an interruption
-    leaves the sidecars for completed items in place. These rules also apply to
-    [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
+    icloudpd writes or refreshes each sidecar as it processes the item, including
+    on filtered runs. It leaves sidecars created by other tools alone. The same
+    rules apply to [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
+    With [`--auto-delete`](auto-delete-parameter), an unavailable manifest still
+    prevents changes to existing sidecars. Refreshing an untracked sidecar does
+    not enroll it in [`--prune-orphans`](prune-orphans-parameter).
 
     Two Photos entries can share one original and the same sidecar path, even with
-    `--file-match-policy name-id7`. If their exported metadata differs, icloudpd warns
-    once per path. It preserves any sidecar that existed before the run. For a new
-    sidecar, the lexicographically lowest iCloud asset record name wins. A later
-    entry can only replace a new sidecar if it is still unchanged.
-
-    Existing sidecars are refreshed after an unfiltered listing, once icloudpd can
-    rule out conflicts. Filters such as `--recent`, `--until-found` and `--album`
-    can hide a conflicting entry, so filtered runs only create missing sidecars.
+    `--file-match-policy name-id7`. If their exported metadata differs, icloudpd
+    warns once per path. The lexicographically lowest iCloud asset record name
+    seen in this run wins. A later entry can only replace a sidecar still unchanged
+    since icloudpd wrote it. Filters such as `--recent`, `--until-found` and
+    `--album` can hide the winning entry, so a filtered run may write different
+    metadata from a full run.
 
     With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
-    the item in iCloud if it cannot verify the requested XMP on disk at deletion time.
-    This includes a pending metadata change to an existing sidecar. Once an item
-    has been deleted from iCloud, its sidecar is protected for the rest of the run.
+    the item in iCloud if writing its XMP failed or a conflict is already known
+    for that path. A version change, updated metadata or a sidecar from another
+    tool does not prevent deletion. After an item is deleted from iCloud, later
+    entries cannot replace its sidecar during the same run.
 
     ```{versionadded} 1.25.0
     ```

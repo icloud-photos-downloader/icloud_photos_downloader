@@ -197,6 +197,12 @@ class PruneSnapshot:
                     raise ValueError("Invalid file in pruning snapshot")
         self.files = files
 
+    def tracked_sidecar(self, asset_id: str, target: Path) -> FileRecord | None:
+        """Look up an existing fingerprint without adopting or refreshing the file."""
+        absolute = target.parent.resolve() / target.name
+        relative = str(absolute.relative_to(self.directory))
+        return self.files.get(asset_id, {}).get(relative)
+
     def record(self, asset_id: str, created_paths: tuple[str, ...]) -> None:
         for created_path in created_paths:
             absolute = Path(created_path).parent.resolve() / Path(created_path).name
