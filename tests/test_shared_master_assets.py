@@ -107,6 +107,9 @@ class PageWithoutAssetsTestCase(TestCase):
         # the listing stops at a page without CPLAsset records; the log says what that page held,
         # with record types only (#1562)
         class Album(FakeAlbum):
+            def __len__(self) -> int:
+                return len(self.assets)
+
             def photos_request(self) -> Any:
                 if self.offset < 2:
                     return super().photos_request()
@@ -124,6 +127,10 @@ class PageWithoutAssetsTestCase(TestCase):
             got = [p._asset_record["recordName"] for p in album.photos]
         self.assertEqual(["A0", "A1"], got)
         self.assertEqual(
-            ["Listing at position 2 returned no assets: 2 records (CPLMaster: 2)"],
+            [
+                "Listing at position 2 returned no assets: 2 records (CPLMaster: 2)",
+                # the look at the last counted position finds no asset either, so it ends there
+                "Listing at position 4 returned no assets: 2 records (CPLMaster: 2)",
+            ],
             [record.getMessage() for record in logs.records],
         )

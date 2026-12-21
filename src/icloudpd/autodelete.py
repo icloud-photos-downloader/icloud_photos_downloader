@@ -40,6 +40,9 @@ def autodelete_photos(
     expected_count = len(album)
     recently_deleted = list(iter(album))
     record_names = {media._asset_record["recordName"] for media in recently_deleted}
+    # positions where iCloud returns nothing although its count includes them (#1562); their
+    # items can't be matched to local files, so they only mean fewer files are deleted
+    skipped = len(getattr(album, "skipped_positions", ()))
     count_after = len(album)
     # Say which check failed and with which numbers (#1562): a count that changed points to
     # deletions during the run, a permanent difference to items iCloud counts but doesn't list
@@ -48,15 +51,22 @@ def autodelete_photos(
             "incomplete or changing Recently Deleted listing: iCloud counted "
             f"{expected_count} items before listing it and {count_after} after"
         )
-    if len(recently_deleted) != expected_count:
+    if len(recently_deleted) + skipped != expected_count:
         raise ValueError(
             f"incomplete or changing Recently Deleted listing: iCloud counts {expected_count} "
             f"items but listed {len(recently_deleted)}"
+            + (f" and returned nothing at {skipped} position(s)" if skipped else "")
         )
-    if len(record_names) != expected_count:
+    if len(record_names) != len(recently_deleted):
         raise ValueError(
-            f"incomplete or changing Recently Deleted listing: iCloud listed {expected_count} "
-            f"items but only {len(record_names)} different ones"
+            f"incomplete or changing Recently Deleted listing: iCloud listed "
+            f"{len(recently_deleted)} items but only {len(record_names)} different ones"
+        )
+    if skipped:
+        logger.warning(
+            "iCloud returned nothing at %d position(s) in Recently Deleted; files of those "
+            "items are not deleted in this run",
+            skipped,
         )
     if cancelled is not None and cancelled():
         raise ValueError("auto-delete was cancelled")

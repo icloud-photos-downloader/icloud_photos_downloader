@@ -18,9 +18,13 @@ def asset(key: str) -> PhotoAsset:
 class Album:
     """A Recently Deleted album with its own counts, before and after the listing"""
 
-    def __init__(self, items: List[PhotoAsset], counts: List[int]) -> None:
+    def __init__(
+        self, items: List[PhotoAsset], counts: List[int], skipped_positions: List[int] | None = None
+    ) -> None:
         self.items = items
         self.counts = counts
+        # positions where iCloud returned nothing and the listing went on (#1562)
+        self.skipped_positions = skipped_positions or []
 
     def __len__(self) -> int:
         return self.counts.pop(0)
@@ -71,3 +75,34 @@ def test_mismatch_says_which_check_failed(
 def test_matching_listing_passes_the_checks() -> None:
     with pytest.raises(ValueError, match="auto-delete was cancelled"):
         run(Album([asset("a"), asset("b")], [2, 2]))
+
+
+def test_skipped_positions_make_up_the_count() -> None:
+    # account A: 183 counted, 182 listed, nothing at one position; the checks pass, and only
+    # the listed items can be matched to local files
+    items = [asset(f"a{i}") for i in range(182)]
+    with (
+        mock.patch.object(logging.getLogger(__name__), "warning") as warning,
+        pytest.raises(ValueError, match="auto-delete was cancelled"),
+    ):
+        run(Album(items, [183, 183], skipped_positions=[176]))
+    warning.assert_called_once()
+    assert "returned nothing at 1 position(s) in Recently Deleted" in (
+        warning.call_args.args[0] % warning.call_args.args[1:]
+    )
+
+
+def test_items_missing_beyond_the_skipped_positions_still_fail() -> None:
+    items = [asset(f"a{i}") for i in range(180)]
+    with pytest.raises(ValueError) as error:
+        run(Album(items, [183, 183], skipped_positions=[176]))
+    assert "iCloud counts 183 items but listed 180 and returned nothing at 1 position(s)" in str(
+        error.value
+    )
+
+
+def test_duplicates_still_fail_with_skipped_positions() -> None:
+    items = [asset("a"), asset("a")]
+    with pytest.raises(ValueError) as error:
+        run(Album(items, [3, 3], skipped_positions=[1]))
+    assert "iCloud listed 2 items but only 1 different ones" in str(error.value)

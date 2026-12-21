@@ -7,7 +7,7 @@ import time
 import typing
 from collections import Counter
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Dict, Generator, Mapping, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, Generator, List, Mapping, Sequence, Tuple, cast
 from urllib.parse import urlencode
 
 import pytz
@@ -781,6 +781,11 @@ class PhotosService(PhotoLibrary):
 
 
 class PhotoAlbum:
+    # how many empty positions in a row the listing skips while iCloud's count says more follow
+    max_skipped_positions = 10
+    # positions the last listing skipped because iCloud returned nothing there (#1562)
+    skipped_positions: Sequence[int] = ()
+
     def __init__(
         self,
         params: Dict[str, Any],
@@ -839,6 +844,10 @@ class PhotoAlbum:
     @property
     def photos(self) -> Generator["PhotoAsset", Any, None]:
         previous_master_records: Dict[str, Any] = {}
+        skipped: List[int] = []
+        self.skipped_positions = skipped
+        skipped_in_a_row = 0
+        count = 0
         while True:
             request = self.photos_request()
 
@@ -876,7 +885,34 @@ class PhotoAlbum:
                     len(response["records"]),
                     _record_kinds(response["records"]),
                 )
-                break
+                if skipped_in_a_row >= self.max_skipped_positions:
+                    break
+                # iCloud can return nothing for a page that starts at one particular item and
+                # still return the items after it (#1562). Look past it only while the count says
+                # more should follow and iCloud returns an asset at the last counted position;
+                # otherwise this is the end, or a count with items iCloud never lists (#1523)
+                if skipped_in_a_row == 0:
+                    try:
+                        count = len(self)
+                        more_follow = self.offset < count and self._asset_at(count - 1)
+                    except Exception:
+                        logger.debug("Looking past an empty page failed", exc_info=True)
+                        break
+                    if not more_follow:
+                        break
+                elif self.offset >= count:
+                    break
+                logger.warning(
+                    "iCloud returned nothing at position %d of %d in %s; skipping it",
+                    self.offset,
+                    count,
+                    f"album {self.name}" if self.name else "this listing",
+                )
+                skipped.append(self.offset)
+                skipped_in_a_row += 1
+                self.increment_offset(1)
+                continue
+            skipped_in_a_row = 0
             for asset_record in asset_records:
                 master_id = asset_record["fields"]["masterRef"]["value"]["recordName"]
                 master_record = master_records.get(master_id) or previous_master_records.get(
@@ -892,6 +928,14 @@ class PhotoAlbum:
                     yield PhotoAsset(master_record, asset_record)
                 self.increment_offset(1)
             previous_master_records = master_records
+
+    def _asset_at(self, position: int) -> bool:
+        """Whether iCloud returns an asset at exactly this position"""
+        page = copy.copy(self)
+        page.offset = position
+        page.page_size = 1
+        page.max_skipped_positions = 0
+        return next(page.photos, None) is not None
 
     def increment_offset(self, value: int) -> None:
         self.offset += value
