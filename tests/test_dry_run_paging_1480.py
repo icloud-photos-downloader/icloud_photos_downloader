@@ -234,8 +234,9 @@ class DryRunPaging1480TestCase(TestCase):
         self.assertEqual(result.exit_code, 0)
         # Offset 0 kept -> advances to 1; offset 1 (IMG_7408) deleted -> steps back to 1 for IMG_7407;
         # offset 1 (IMG_7407) deleted -> steps back to 1 which is now past the remaining 1-asset list
-        # then one look at the last position the cassette counts (33,161), which returns nothing
-        self.assertEqual(requested_offsets, [0, 1, 1, 1, 33160])
+        # then one look at the last counted position: the cassette counts 33,161, less the 2
+        # deleted, and nothing is returned there
+        self.assertEqual(requested_offsets, [0, 1, 1, 1, 33158])
         self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
         self.assertEqual(result.output.count("Deleted IMG_7408.JPG in iCloud"), 1)
         self.assertEqual(result.output.count("Deleted IMG_7407.JPG in iCloud"), 1)

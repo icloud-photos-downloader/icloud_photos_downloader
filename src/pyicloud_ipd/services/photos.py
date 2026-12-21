@@ -881,8 +881,9 @@ class PhotoAlbum:
                     master_records[rec["recordName"]] = rec
 
             if not asset_records:
-                # A page without assets ends the listing. Say what it held, so an empty page can
-                # be told apart from one with other records (#1562): record types only
+                # A page without assets ends the listing, or is skipped (below). Say what it held,
+                # so an empty page can be told apart from one with other records (#1562): record
+                # types only
                 logger.debug(
                     "Listing at position %d returned no assets: %d records (%s)",
                     self.offset,

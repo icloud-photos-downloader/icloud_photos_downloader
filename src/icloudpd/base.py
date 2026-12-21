@@ -1565,7 +1565,8 @@ def _rank_date(
 def _listing_ended_early(logger: logging.Logger, album: PhotoAlbum, size: int) -> bool:
     """Whether a listing that stopped short of the count iCloud gave really ended early.
 
-    The listing stops at the first page without assets. iCloud's count can include assets
+    The listing stops at a page without assets, unless iCloud still returns one at the last
+    counted position (then it skips the empty position, #1562). iCloud's count can include assets
     that the listing never returns (#1523), so a short listing only ended early when iCloud
     still returns an asset at the position where it stopped, or at the last position the
     count expects (#1390). `size` is the count minus the assets deleted during the listing.
@@ -2283,6 +2284,10 @@ def core_single_run(
                                     if deleted and not user_config.dry_run:
                                         photo_album.increment_offset(-1)
                                         deleted_in_album += 1
+                                        # the album holds one item less now, so a later empty
+                                        # page is checked against the right count (#1562)
+                                        if photo_album.last_count is not None:
+                                            photo_album.last_count -= 1
 
                                 photos_counter += 1
                                 status_exchange.get_progress().photos_counter = photos_counter
@@ -2301,8 +2306,8 @@ def core_single_run(
                             pass
 
                         # iCloud said beforehand how many assets the album holds. The listing
-                        # stops at the first empty page, so an empty page halfway would otherwise
-                        # end the run as if everything was downloaded (#1390)
+                        # stops at an empty page, so an empty page halfway would otherwise end
+                        # the run as if everything was downloaded (#1390)
                         listed_everything = (
                             user_config.recent is None and user_config.until_found is None
                         )
@@ -2316,17 +2321,32 @@ def core_single_run(
                                 "Iteration was cancelled"
                             )
                         elif skipped_positions:
-                            # the items there were not downloaded; the run goes on past them so
-                            # the rest is, but it isn't complete (#1562)
+                            # iCloud returns nothing for these items while it returns the ones
+                            # after them, so they can't be downloaded; on the accounts in #1562
+                            # it's the same item on every run
                             auto_delete_complete = False
                             prune_complete = False
                             listing_incomplete = True
                             where = f"album {photo_album}" if str(photo_album) else "the library"
+                            # the cap on empty positions in a row can still end the listing early
+                            ended_early = (
+                                listed_everything
+                                and photos_counter + skipped_positions
+                                < album_size - deleted_in_album
+                                and _listing_ended_early(
+                                    logger, photo_album, album_size - deleted_in_album
+                                )
+                            )
                             message = (
-                                f"iCloud returned nothing at {skipped_positions} position(s) in "
-                                f"{where}, so those items were not downloaded; the "
-                                f"{photos_counter} items around them were listed. Run icloudpd "
-                                "again to download the rest"
+                                f"iCloud returned nothing for {skipped_positions} item(s) in "
+                                f"{where} while it returned the items after them, so those were "
+                                f"not downloaded; {photos_counter} items were listed"
+                                + (
+                                    ", and the listing ended early. Run icloudpd again to "
+                                    "download the rest"
+                                    if ended_early
+                                    else ""
+                                )
                             )
                             logger.error(message)
                             status_exchange.get_progress().photos_last_message = message

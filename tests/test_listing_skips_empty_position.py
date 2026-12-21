@@ -24,17 +24,18 @@ class FakeResponse:
 
 
 class FakeAlbum(PhotoAlbum):
-    """`count` items as iCloud counts them; positions in `holes` return nothing, as afharo saw
-    on accounts A and B: a page stops before a hole, and a page that starts at one is empty"""
+    """`count` items as iCloud counts them. The items numbered in `holes` are never returned, as
+    afharo saw on accounts A and B: a page stops before such an item, and a page that starts
+    at one is empty, while the items after it are returned"""
 
     def __init__(
         self, count: int, holes: List[int], page_size: int = 100, listed: int | None = None
     ) -> None:
         self.name = "Recently Deleted"
-        self.count = count
+        # the items iCloud has, in order; for #1523 it counts more than it has
+        self.items = list(range(count if listed is None else listed))
+        self.uncounted = count - len(self.items)
         self.holes = holes
-        # positions iCloud returns at all; fewer than counted for #1523
-        self.listed = count if listed is None else listed
         self.page_size = page_size
         self.offset = 0
         self.requests: List[int] = []
@@ -43,20 +44,23 @@ class FakeAlbum(PhotoAlbum):
     def __len__(self) -> int:
         if self.count_fails:
             raise ConnectionError("no answer")
-        return self.count
+        return len(self.items) + self.uncounted
+
+    def delete(self, name: str) -> None:
+        self.items.remove(int(name[1:]))
 
     def photos_request(self) -> Any:
         self.requests.append(self.offset)
         records: List[Dict[str, Any]] = []
-        for position in range(self.offset, min(self.offset + self.page_size, self.listed)):
-            if position in self.holes:
+        for item in self.items[self.offset : self.offset + self.page_size]:
+            if item in self.holes:
                 break
-            records.append({"recordType": "CPLMaster", "recordName": f"M{position}", "fields": {}})
+            records.append({"recordType": "CPLMaster", "recordName": f"M{item}", "fields": {}})
             records.append(
                 {
                     "recordType": "CPLAsset",
-                    "recordName": f"A{position}",
-                    "fields": {"masterRef": {"value": {"recordName": f"M{position}"}}},
+                    "recordName": f"A{item}",
+                    "fields": {"masterRef": {"value": {"recordName": f"M{item}"}}},
                 }
             )
         return FakeResponse({"records": records})
@@ -135,11 +139,12 @@ class ListingSkipsEmptyPositionTestCase(TestCase):
         album.count_fails = True
         self.assertEqual(9, len(names(album)))
 
-    def test_count_too_high_after_deletes_skips_nothing(self) -> None:
-        # the count from before the listing still includes 2 deleted items: nothing is
-        # returned at its last position, so the listing ends at the empty page as before
+    def test_count_too_high_skips_nothing(self) -> None:
+        # the count from before the listing still includes 2 items deleted elsewhere since:
+        # nothing is returned at its last position, so the listing ends at the empty page
         album = FakeAlbum(10, holes=[4], listed=8)
         album.last_count = 10
+        album.uncounted = 0
         self.assertEqual(["A0", "A1", "A2", "A3"], names(album))
         self.assertEqual([], list(album.skipped_positions))
 
@@ -162,6 +167,33 @@ class ListingSkipsEmptyPositionTestCase(TestCase):
         album = Album(4, holes=[1], page_size=1)
         self.assertEqual(["A0", "A2", "A3"], names(album))
         self.assertEqual([1], list(album.skipped_positions))
+
+    def test_count_lowered_by_deletes_still_skips(self) -> None:
+        # a delete during the listing moves the later items up and lowers the count; the run
+        # lowers the count it keeps with it, so the empty position is still skipped
+        album = FakeAlbum(10, holes=[5], page_size=3)
+        album.last_count = 10
+        got: List[str] = []
+        for photo in album.photos:
+            name = photo._asset_record["recordName"]
+            got.append(name)
+            if name == "A1":
+                album.delete("A1")
+                album.increment_offset(-1)
+                album.last_count -= 1
+        self.assertEqual([f"A{i}" for i in range(10) if i != 5], got)
+        self.assertEqual(1, len(album.skipped_positions))
+
+    def test_inconsistent_answers_stop_at_the_count(self) -> None:
+        # iCloud returns an asset at the last counted position when asked alone, but pages
+        # that start there are empty: the listing skips up to the count and no further
+        class Album(FakeAlbum):
+            def _asset_at(self, position: int) -> bool:
+                return True
+
+        album = Album(5, holes=[2, 3, 4], page_size=2)
+        self.assertEqual(["A0", "A1"], names(album))
+        self.assertEqual([2, 3, 4], list(album.skipped_positions))
 
     def test_each_listing_starts_without_skipped_positions(self) -> None:
         album = FakeAlbum(6, holes=[2], page_size=2)
@@ -231,11 +263,11 @@ class RunWithEmptyPositionTestCase(TestCase):
         # the item at the empty position was not downloaded, so the run isn't complete
         self.assertEqual(1, result.exit_code)
         self.assertIn(
-            "iCloud returned nothing at 1 position(s) in the library, so those items were not "
-            "downloaded; the 2 items around them were listed. Run icloudpd again to download "
-            "the rest",
+            "iCloud returned nothing for 1 item(s) in the library while it returned the items "
+            "after them, so those were not downloaded; 2 items were listed",
             result.output,
         )
+        self.assertNotIn("Run icloudpd again", result.output)
         self.assertNotIn("have been downloaded", result.output)
         self.assertNotIn("IMG_7408", result.output)
         self.assertIn("IMG_7407.JPG already exists", result.output)

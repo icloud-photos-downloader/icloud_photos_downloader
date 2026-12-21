@@ -42,7 +42,7 @@ def autodelete_photos(
     record_names = {media._asset_record["recordName"] for media in recently_deleted}
     # positions where iCloud returns nothing although its count includes them (#1562); their
     # items can't be matched to local files, so they only mean fewer files are deleted
-    skipped = len(getattr(album, "skipped_positions", ()))
+    skipped = len(getattr(album, "skipped_positions", ()))  # tests also pass plain lists
     count_after = len(album)
     # Say which check failed and with which numbers (#1562): a count that changed points to
     # deletions during the run, a permanent difference to items iCloud counts but doesn't list
@@ -64,8 +64,8 @@ def autodelete_photos(
         )
     if skipped:
         logger.warning(
-            "iCloud returned nothing at %d position(s) in Recently Deleted; files of those "
-            "items are not deleted in this run",
+            "iCloud returned nothing for %d item(s) in Recently Deleted while it returned the "
+            "items after them; their files are not deleted",
             skipped,
         )
     if cancelled is not None and cancelled():

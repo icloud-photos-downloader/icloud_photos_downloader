@@ -9,6 +9,7 @@ import pytest
 from icloudpd.autodelete import autodelete_photos
 from icloudpd.autodelete_manifest import AutoDeleteManifest
 from pyicloud_ipd.services.photos import PhotoAsset, PhotoLibrary
+from tests.test_listing_skips_empty_position import FakeAlbum
 
 
 def asset(key: str) -> PhotoAsset:
@@ -87,7 +88,7 @@ def test_skipped_positions_make_up_the_count() -> None:
     ):
         run(Album(items, [183, 183], skipped_positions=[176]))
     warning.assert_called_once()
-    assert "returned nothing at 1 position(s) in Recently Deleted" in (
+    assert "returned nothing for 1 item(s) in Recently Deleted" in (
         warning.call_args.args[0] % warning.call_args.args[1:]
     )
 
@@ -106,3 +107,20 @@ def test_duplicates_still_fail_with_skipped_positions() -> None:
     with pytest.raises(ValueError) as error:
         run(Album(items, [3, 3], skipped_positions=[1]))
     assert "iCloud listed 2 items but only 1 different ones" in str(error.value)
+
+
+def test_listing_with_an_empty_position_passes_the_checks() -> None:
+    # a real listing of account A: 183 counted, nothing returned at position 176
+    album = FakeAlbum(183, holes=[176])
+    album.last_count = None
+    with pytest.raises(ValueError, match="auto-delete was cancelled"):
+        run(album)  # type: ignore[arg-type]
+    assert list(album.skipped_positions) == [176]
+
+
+def test_listing_that_ends_early_still_fails() -> None:
+    # #1523 count with nothing at the last counted position: no skip, so the counts differ
+    album = FakeAlbum(10, holes=[], listed=8)
+    with pytest.raises(ValueError) as error:
+        run(album)  # type: ignore[arg-type]
+    assert "iCloud counts 10 items but listed 8" in str(error.value)
