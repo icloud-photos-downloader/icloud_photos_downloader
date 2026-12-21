@@ -1560,7 +1560,7 @@ def _rank_date(
     return date
 
 
-def _listing_ended_early(album: PhotoAlbum, size: int) -> bool:
+def _listing_ended_early(logger: logging.Logger, album: PhotoAlbum, size: int) -> bool:
     """Whether a listing that stopped short of the count iCloud gave really ended early.
 
     The listing stops at the first page without assets. iCloud's count can include assets
@@ -1568,15 +1568,21 @@ def _listing_ended_early(album: PhotoAlbum, size: int) -> bool:
     still returns an asset at the position where it stopped, or at the last position the
     count expects (#1390). `size` is the count minus the assets deleted during the listing.
     Anything that fails counts as ended early."""
-    try:
-        for rank in (album.offset, size - 1):
-            page = copy.copy(album)
-            page.offset = rank
-            page.page_size = 1
-            if next(page.photos, None) is not None:
-                return True
-    except Exception:
-        return True
+    for rank in (album.offset, size - 1):
+        page = copy.copy(album)
+        page.offset = rank
+        page.page_size = 1
+        try:
+            found = next(page.photos, None) is not None
+        except Exception as error:
+            logger.debug("Asking iCloud again at position %d failed: %r", rank, error)
+            return True
+        if found:
+            logger.debug("Asking iCloud again at position %d returned an asset", rank)
+            return True
+    logger.debug(
+        "Asking iCloud again at positions %d and %d returned no asset", album.offset, size - 1
+    )
     return False
 
 
@@ -2306,7 +2312,9 @@ def core_single_run(
                         elif (
                             listed_everything
                             and photos_counter < album_size
-                            and _listing_ended_early(photo_album, album_size - deleted_in_album)
+                            and _listing_ended_early(
+                                logger, photo_album, album_size - deleted_in_album
+                            )
                         ):
                             auto_delete_complete = False
                             prune_complete = False

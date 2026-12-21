@@ -293,4 +293,4 @@ class DryRunPaging1480TestCase(TestCase):
         self.assertEqual(result.output.count("Deleted IMG_7408.JPG in iCloud"), 1)
         self.assertEqual(result.output.count("Deleted IMG_7407.JPG in iCloud"), 1)
         # 4 counted, 2 deleted during the listing
-        self.assertEqual(2, ended_early.call_args.args[1])
+        self.assertEqual(2, ended_early.call_args.args[2])

@@ -5,8 +5,9 @@ import logging
 import re
 import time
 import typing
+from collections import Counter
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Dict, Generator, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, Generator, Mapping, Sequence, Tuple, cast
 from urllib.parse import urlencode
 
 import pytz
@@ -111,6 +112,13 @@ def filename_with_fallback(asset_id: str, item_type_extension: str) -> Callable[
 
 
 logger = logging.getLogger(__name__)
+
+
+def _record_kinds(records: Sequence[Mapping[str, Any]]) -> str:
+    """Count records by type"""
+    kinds = Counter(str(record.get("recordType")) for record in records)
+    return ", ".join(f"{kind}: {count}" for kind, count in sorted(kinds.items())) or "none"
+
 
 INDEXING_STATE_ATTEMPTS = 15
 INDEXING_STATE_RETRY_DELAY_SECONDS = 4
@@ -860,6 +868,14 @@ class PhotoAlbum:
                     master_records[rec["recordName"]] = rec
 
             if not asset_records:
+                # A page without assets ends the listing. Say what it held, so an empty page can
+                # be told apart from one with other records (#1562): record types only
+                logger.debug(
+                    "Listing at position %d returned no assets: %d records (%s)",
+                    self.offset,
+                    len(response["records"]),
+                    _record_kinds(response["records"]),
+                )
                 break
             for asset_record in asset_records:
                 master_id = asset_record["fields"]["masterRef"]["value"]["recordName"]
