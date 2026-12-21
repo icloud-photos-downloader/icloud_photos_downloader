@@ -353,6 +353,28 @@ def test_count_with_items_icloud_does_not_list_never_deletes(
     assert "--auto-delete skipped for this run" in caplog.text
 
 
+def test_recently_deleted_counting_items_it_never_lists_still_deletes(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """iCloud counts 2 items in Recently Deleted but lists 1, and asking again where it stopped
+    returns nothing new (#1562): the listed item's files are deleted"""
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    assert run(tmp_path, library(removed, kept)) == 0
+    assert run(tmp_path, library(kept, deleted=(removed,))) == 0
+    current = library(kept, deleted=(removed,))
+    current.recently_deleted.__len__.return_value = 2
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False) as ended_early:
+        assert run(tmp_path, current) == 0
+    assert not (tmp_path / "data/2018/07/12/photo.JPG").exists()
+    assert (tmp_path / "data/2018/07/12/kept.JPG").exists()
+    assert "counts 2 items in Recently Deleted but lists 1" in caplog.text
+    # asked with the Recently Deleted album, its count and the record names it listed
+    album, size, listed = ended_early.call_args.args[1:]
+    assert album is current.recently_deleted
+    assert size == 2
+    assert listed == {"removed"}
+
+
 @pytest.mark.parametrize("failure", ["download", "force-size", "missing-original"])
 def test_missing_local_asset_does_not_invalidate_a_complete_inventory(
     tmp_path: Path, media_writer: mock.MagicMock, failure: str

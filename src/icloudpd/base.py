@@ -1553,8 +1553,6 @@ def _rank_date(
     page = copy.copy(album)
     page.offset = rank
     page.page_size = 1
-    # the date at exactly this position, without looking past it
-    page.max_skipped_positions = 0
     asset = next(page.photos, None)
     date = None if asset is None else asset.asset_date.timestamp()
     if cache is not None:
@@ -1562,31 +1560,39 @@ def _rank_date(
     return date
 
 
-def _listing_ended_early(logger: logging.Logger, album: PhotoAlbum, size: int) -> bool:
+def _listing_ended_early(
+    logger: logging.Logger, album: PhotoAlbum, size: int, listed: set[str]
+) -> bool:
     """Whether a listing that stopped short of the count iCloud gave really ended early.
 
-    The listing stops at a page without assets, unless iCloud still returns one at the last
-    counted position (then it skips the empty position, #1562). iCloud's count can include assets
+    The listing stops at the first page without assets. iCloud's count can include assets
     that the listing never returns (#1523), so a short listing only ended early when iCloud
-    still returns an asset at the position where it stopped, or at the last position the
-    count expects (#1390). `size` is the count minus the assets deleted during the listing.
-    Anything that fails counts as ended early."""
+    still returns a new asset at the position where it stopped, or at the last position the
+    count expects (#1390). Asked for a position between the real end and such a count, iCloud
+    returns the first asset again (#1562), so an asset that was already listed (`listed`
+    holds their record names) is not more. `size` is the count minus the assets deleted
+    during the listing. Anything that fails counts as ended early."""
     for rank in (album.offset, size - 1):
         page = copy.copy(album)
         page.offset = rank
         page.page_size = 1
-        # ask exactly this position, without looking past it
-        page.max_skipped_positions = 0
         try:
-            found = next(page.photos, None) is not None
+            asset = next(page.photos, None)
         except Exception as error:
             logger.debug("Asking iCloud again at position %d failed: %r", rank, error)
             return True
-        if found:
-            logger.debug("Asking iCloud again at position %d returned an asset", rank)
-            return True
+        if asset is None:
+            continue
+        if asset._asset_record.get("recordName") in listed:
+            logger.debug(
+                "Asking iCloud again at position %d returned an asset that was already listed",
+                rank,
+            )
+            continue
+        logger.debug("Asking iCloud again at position %d returned an asset", rank)
+        return True
     logger.debug(
-        "Asking iCloud again at positions %d and %d returned no asset", album.offset, size - 1
+        "Asking iCloud again at positions %d and %d returned no new asset", album.offset, size - 1
     )
     return False
 
@@ -2111,6 +2117,9 @@ def core_single_run(
                             0 if photos_count is None else photos_count
                         )
                         photos_counter = 0
+                        # record names of the listed assets, to tell a new asset from one that
+                        # iCloud returns again past the end of the listing (#1562)
+                        listed_record_names: set[str] = set()
                         # deletes during the listing move the later assets one position up
                         deleted_in_album = 0
 
@@ -2284,12 +2293,11 @@ def core_single_run(
                                     if deleted and not user_config.dry_run:
                                         photo_album.increment_offset(-1)
                                         deleted_in_album += 1
-                                        # the album holds one item less now, so a later empty
-                                        # page is checked against the right count (#1562)
-                                        if photo_album.last_count is not None:
-                                            photo_album.last_count -= 1
 
                                 photos_counter += 1
+                                record_name = item._asset_record.get("recordName")
+                                if isinstance(record_name, str):
+                                    listed_record_names.add(record_name)
                                 status_exchange.get_progress().photos_counter = photos_counter
 
                                 if status_exchange.get_progress().cancel:
@@ -2306,13 +2314,11 @@ def core_single_run(
                             pass
 
                         # iCloud said beforehand how many assets the album holds. The listing
-                        # stops at an empty page, so an empty page halfway would otherwise end
-                        # the run as if everything was downloaded (#1390)
+                        # stops at the first empty page, so an empty page halfway would otherwise
+                        # end the run as if everything was downloaded (#1390)
                         listed_everything = (
                             user_config.recent is None and user_config.until_found is None
                         )
-                        # positions where iCloud returned nothing and the listing went on (#1562)
-                        skipped_positions = len(photo_album.skipped_positions)
                         if status_exchange.get_progress().cancel:
                             auto_delete_complete = False
                             prune_complete = False
@@ -2320,41 +2326,14 @@ def core_single_run(
                             status_exchange.get_progress().photos_last_message = (
                                 "Iteration was cancelled"
                             )
-                        elif skipped_positions:
-                            # iCloud returns nothing for these items while it returns the ones
-                            # after them, so they can't be downloaded; on the accounts in #1562
-                            # it's the same item on every run
-                            auto_delete_complete = False
-                            prune_complete = False
-                            listing_incomplete = True
-                            where = f"album {photo_album}" if str(photo_album) else "the library"
-                            # the cap on empty positions in a row can still end the listing early
-                            ended_early = (
-                                listed_everything
-                                and photos_counter + skipped_positions
-                                < album_size - deleted_in_album
-                                and _listing_ended_early(
-                                    logger, photo_album, album_size - deleted_in_album
-                                )
-                            )
-                            message = (
-                                f"iCloud returned nothing for {skipped_positions} item(s) in "
-                                f"{where} while it returned the items after them, so those were "
-                                f"not downloaded; {photos_counter} items were listed"
-                                + (
-                                    ", and the listing ended early. Run icloudpd again to "
-                                    "download the rest"
-                                    if ended_early
-                                    else ""
-                                )
-                            )
-                            logger.error(message)
-                            status_exchange.get_progress().photos_last_message = message
                         elif (
                             listed_everything
                             and photos_counter < album_size
                             and _listing_ended_early(
-                                logger, photo_album, album_size - deleted_in_album
+                                logger,
+                                photo_album,
+                                album_size - deleted_in_album,
+                                listed_record_names,
                             )
                         ):
                             auto_delete_complete = False
@@ -2513,6 +2492,9 @@ def core_single_run(
                                     library_object,
                                     auto_delete_manifest,
                                     cancelled=lambda: status_exchange.get_progress().cancel,
+                                    listing_ended_early=lambda album, size, listed: (
+                                        _listing_ended_early(logger, album, size, listed)
+                                    ),
                                 )
                                 if not user_config.dry_run:
                                     auto_delete_manifest.commit_generation()

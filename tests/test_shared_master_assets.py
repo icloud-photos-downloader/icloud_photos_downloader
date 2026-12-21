@@ -38,8 +38,6 @@ class FakeAlbum(PhotoAlbum):
         self, assets: List[Dict[str, Any]], page_size: int, masters_once: bool = False
     ) -> None:
         self.assets = assets
-        # the count iCloud gives before the listing
-        self.last_count = len(assets)
         self.page_size = page_size
         self.offset = 0
         self.requests = 0
@@ -126,10 +124,6 @@ class PageWithoutAssetsTestCase(TestCase):
             got = [p._asset_record["recordName"] for p in album.photos]
         self.assertEqual(["A0", "A1"], got)
         self.assertEqual(
-            [
-                "Listing at position 2 returned no assets: 2 records (CPLMaster: 2)",
-                # the look at the last counted position finds no asset either, so it ends there
-                "Listing at position 4 returned no assets: 2 records (CPLMaster: 2)",
-            ],
+            ["Listing at position 2 returned no assets: 2 records (CPLMaster: 2)"],
             [record.getMessage() for record in logs.records],
         )

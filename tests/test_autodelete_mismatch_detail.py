@@ -9,7 +9,6 @@ import pytest
 from icloudpd.autodelete import autodelete_photos
 from icloudpd.autodelete_manifest import AutoDeleteManifest
 from pyicloud_ipd.services.photos import PhotoAsset, PhotoLibrary
-from tests.test_listing_skips_empty_position import FakeAlbum
 
 
 def asset(key: str) -> PhotoAsset:
@@ -19,13 +18,9 @@ def asset(key: str) -> PhotoAsset:
 class Album:
     """A Recently Deleted album with its own counts, before and after the listing"""
 
-    def __init__(
-        self, items: List[PhotoAsset], counts: List[int], skipped_positions: List[int] | None = None
-    ) -> None:
+    def __init__(self, items: List[PhotoAsset], counts: List[int]) -> None:
         self.items = items
         self.counts = counts
-        # positions where iCloud returned nothing and the listing went on (#1562)
-        self.skipped_positions = skipped_positions or []
 
     def __len__(self) -> int:
         return self.counts.pop(0)
@@ -34,13 +29,23 @@ class Album:
         return iter(self.items)
 
 
-def run(album: Album) -> None:
+def run(album: Album, ended_early: bool | None = None) -> mock.MagicMock:
+    """Returns the stand-in for asking iCloud again; None runs without one"""
     library = mock.MagicMock(spec=PhotoLibrary)
     library.recently_deleted = album
     manifest = mock.MagicMock(spec=AutoDeleteManifest)
     manifest.has_previous_generation = True
+    asked = mock.MagicMock(return_value=ended_early)
     # cancelling right after the checks stops before the manifest is used
-    autodelete_photos(logging.getLogger(__name__), False, library, manifest, cancelled=lambda: True)
+    autodelete_photos(
+        logging.getLogger(__name__),
+        False,
+        library,
+        manifest,
+        cancelled=lambda: True,
+        listing_ended_early=None if ended_early is None else asked,
+    )
+    return asked
 
 
 @pytest.mark.parametrize(
@@ -78,49 +83,55 @@ def test_matching_listing_passes_the_checks() -> None:
         run(Album([asset("a"), asset("b")], [2, 2]))
 
 
-def test_skipped_positions_make_up_the_count() -> None:
-    # account A: 183 counted, 182 listed, nothing at one position; the checks pass, and only
-    # the listed items can be matched to local files
-    items = [asset(f"a{i}") for i in range(182)]
-    with (
-        mock.patch.object(logging.getLogger(__name__), "warning") as warning,
-        pytest.raises(ValueError, match="auto-delete was cancelled"),
-    ):
-        run(Album(items, [183, 183], skipped_positions=[176]))
-    warning.assert_called_once()
-    assert "returned nothing for 1 item(s) in Recently Deleted" in (
-        warning.call_args.args[0] % warning.call_args.args[1:]
-    )
-
-
-def test_items_missing_beyond_the_skipped_positions_still_fail() -> None:
-    items = [asset(f"a{i}") for i in range(180)]
-    with pytest.raises(ValueError) as error:
-        run(Album(items, [183, 183], skipped_positions=[176]))
-    assert "iCloud counts 183 items but listed 180 and returned nothing at 1 position(s)" in str(
-        error.value
-    )
-
-
-def test_duplicates_still_fail_with_skipped_positions() -> None:
-    items = [asset("a"), asset("a")]
-    with pytest.raises(ValueError) as error:
-        run(Album(items, [3, 3], skipped_positions=[1]))
-    assert "iCloud listed 2 items but only 1 different ones" in str(error.value)
-
-
-def test_listing_with_an_empty_position_passes_the_checks() -> None:
-    # a real listing of account A: 183 counted, nothing returned at position 176
-    album = FakeAlbum(183, holes=[176])
-    album.last_count = None
+def test_count_with_items_icloud_never_lists_passes_the_checks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # account A: 183 counted, 176 listed, and asking again returns nothing new (#1562)
+    items = [asset(f"a{i}") for i in range(176)]
+    album = Album(items, [183, 183])
+    asked = mock.MagicMock(return_value=False)
+    library = mock.MagicMock(spec=PhotoLibrary)
+    library.recently_deleted = album
+    manifest = mock.MagicMock(spec=AutoDeleteManifest)
+    manifest.has_previous_generation = True
     with pytest.raises(ValueError, match="auto-delete was cancelled"):
-        run(album)  # type: ignore[arg-type]
-    assert list(album.skipped_positions) == [176]
+        autodelete_photos(
+            logging.getLogger(__name__),
+            False,
+            library,
+            manifest,
+            cancelled=lambda: True,
+            listing_ended_early=asked,
+        )
+    asked.assert_called_once_with(album, 183, {f"a{i}" for i in range(176)})
+    assert "iCloud counts 183 items in Recently Deleted but lists 176" in caplog.text
 
 
-def test_listing_that_ends_early_still_fails() -> None:
-    # #1523 count with nothing at the last counted position: no skip, so the counts differ
-    album = FakeAlbum(10, holes=[], listed=8)
+def test_short_listing_that_ended_early_fails() -> None:
     with pytest.raises(ValueError) as error:
-        run(album)  # type: ignore[arg-type]
-    assert "iCloud counts 10 items but listed 8" in str(error.value)
+        run(Album([asset("a"), asset("b")], [3, 3]), ended_early=True)
+    assert "iCloud counts 3 items but listed 2, and the listing ended early" in str(error.value)
+
+
+def test_short_listing_without_asking_again_fails() -> None:
+    with pytest.raises(ValueError, match="iCloud counts 3 items but listed 2"):
+        run(Album([asset("a"), asset("b")], [3, 3]))
+
+
+def test_short_listing_with_repeats_fails_before_asking_again() -> None:
+    album = Album([asset("a"), asset("a")], [3, 3])
+    asked = mock.MagicMock(return_value=False)
+    library = mock.MagicMock(spec=PhotoLibrary)
+    library.recently_deleted = album
+    manifest = mock.MagicMock(spec=AutoDeleteManifest)
+    manifest.has_previous_generation = True
+    with pytest.raises(ValueError, match="iCloud listed 2 items but only 1 different ones"):
+        autodelete_photos(
+            logging.getLogger(__name__), False, library, manifest, listing_ended_early=asked
+        )
+    asked.assert_not_called()
+
+
+def test_more_listed_than_counted_fails() -> None:
+    with pytest.raises(ValueError, match="iCloud counts 1 items but listed 2"):
+        run(Album([asset("a"), asset("b")], [1, 1]), ended_early=False)

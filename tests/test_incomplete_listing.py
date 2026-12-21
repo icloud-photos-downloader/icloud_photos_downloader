@@ -58,8 +58,6 @@ class IncompleteListingTestCase(TestCase):
     def test_listing_that_ends_early_is_an_error(self) -> None:
         with (
             mock.patch.object(PhotoAlbum, "__len__", return_value=3),
-            # nothing at the last counted position, so the listing doesn't look past its end
-            mock.patch.object(PhotoAlbum, "_asset_at", return_value=False),
             mock.patch("icloudpd.base._listing_ended_early", return_value=True) as ended_early,
         ):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
@@ -75,8 +73,6 @@ class IncompleteListingTestCase(TestCase):
     def test_count_with_items_icloud_does_not_list_is_not_an_error(self) -> None:
         with (
             mock.patch.object(PhotoAlbum, "__len__", return_value=3),
-            # nothing at the last counted position, so the listing doesn't look past its end
-            mock.patch.object(PhotoAlbum, "_asset_at", return_value=False),
             mock.patch("icloudpd.base._listing_ended_early", return_value=False),
         ):
             exit_code, output = self.run_shared_library(inspect.stack()[0][3], [])
@@ -98,18 +94,34 @@ class IncompleteListingTestCase(TestCase):
         self.assertNotIn("iCloud listed only", output)
 
 
-class FakeAlbum:
-    """Answers like the listing: an asset at each position in `listed`, nothing elsewhere"""
+class FakeAsset:
+    def __init__(self, position: int) -> None:
+        self._asset_record = {"recordName": f"A{position}"}
 
-    def __init__(self, listed: range, stopped_at: int, error: bool = False) -> None:
+
+class FakeAlbum:
+    """Answers like the listing: an asset at each position in `listed`, nothing elsewhere. With
+    `wraps_to_first`, a position from the end of `listed` up to `counted` returns the first
+    asset again, as afharo measured on two accounts (#1562)"""
+
+    def __init__(
+        self,
+        listed: range,
+        stopped_at: int,
+        error: bool = False,
+        wraps_to_first: bool = False,
+        counted: int = 0,
+    ) -> None:
         self.listed = listed
         self.offset = stopped_at
         self.page_size = 100
         self.error = error
+        self.wraps_to_first = wraps_to_first
+        self.counted = counted
         self.asked: List[int] = []
 
     def __copy__(self) -> "FakeAlbum":
-        page = FakeAlbum(self.listed, self.offset, self.error)
+        page = FakeAlbum(self.listed, self.offset, self.error, self.wraps_to_first, self.counted)
         page.asked = self.asked
         return page
 
@@ -119,14 +131,17 @@ class FakeAlbum:
         if self.error:
             raise ConnectionError("no answer")
         if self.offset in self.listed:
-            yield object()
+            yield FakeAsset(self.offset)
+        elif self.wraps_to_first and self.listed.stop < self.offset < self.counted:
+            yield FakeAsset(self.listed.start)
 
 
 class ListingEndedEarlyTestCase(TestCase):
     def check(self, album: FakeAlbum, size: int) -> bool:
+        listed = {f"A{position}" for position in range(album.offset) if position in album.listed}
         with self.assertLogs("icloudpd.test", level="DEBUG") as logs:
             result = _listing_ended_early(
-                logging.getLogger("icloudpd.test"), cast(PhotoAlbum, album), size
+                logging.getLogger("icloudpd.test"), cast(PhotoAlbum, album), size, listed
             )
         self.messages = [record.getMessage() for record in logs.records]
         return result
@@ -137,6 +152,20 @@ class ListingEndedEarlyTestCase(TestCase):
         self.assertFalse(self.check(album, 3832))
         self.assertEqual([3817, 3831], album.asked)
         self.assertEqual(3817, album.offset)
+
+    def test_first_asset_again_past_the_end_is_nothing_more(self) -> None:
+        # account A: 176 listed of 183 counted; position 176 returns nothing, 177 to 182 the
+        # first asset again (#1562)
+        album = FakeAlbum(range(176), stopped_at=176, wraps_to_first=True, counted=183)
+        self.assertFalse(self.check(album, 183))
+        self.assertEqual([176, 182], album.asked)
+        self.assertEqual(
+            [
+                "Asking iCloud again at position 182 returned an asset that was already listed",
+                "Asking iCloud again at positions 176 and 182 returned no new asset",
+            ],
+            self.messages,
+        )
 
     def test_page_where_it_stopped_has_assets_now(self) -> None:
         album = FakeAlbum(range(3832), stopped_at=1500)
@@ -162,5 +191,5 @@ class ListingEndedEarlyTestCase(TestCase):
         )
         self.check(FakeAlbum(range(3817), stopped_at=3817), 3832)
         self.assertEqual(
-            ["Asking iCloud again at positions 3817 and 3831 returned no asset"], self.messages
+            ["Asking iCloud again at positions 3817 and 3831 returned no new asset"], self.messages
         )
