@@ -19,7 +19,7 @@ from foundation import version_info
 from pyicloud_ipd.version_size import AssetVersionSize
 
 if TYPE_CHECKING:
-    from icloudpd.prune import PruneSnapshot
+    from icloudpd.prune import FileRecord, PruneSnapshot
 
 exif_tool = None
 
@@ -78,12 +78,13 @@ def _is_linked(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or info.st_nlink > 1
 
 
-def sidecar_digest(target: Path) -> bytes:
+def sidecar_fingerprint(target: Path) -> FileRecord:
     info = _sidecar_stat(target)
     if info is None or _is_linked(info):
         raise ValueError(f"cannot verify XMP sidecar {target}")
     with target.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").digest()
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return {"size": info.st_size, "sha256": digest}
 
 
 class SidecarTracker:
@@ -156,11 +157,13 @@ class SidecarTracker:
                 previous.master_id != master_id or previous.digest != digest
             ):
                 self.cleanup_owners.setdefault(path, {previous.master_id}).add(master_id)
-            if previous.record_name == name:
-                return None
             if previous.digest != digest and path not in self._conflicts:
                 self._conflicts.add(path)
-                if previous.protected:
+                if previous.record_name == name:
+                    # Two albums can list different revisions of the same asset.
+                    # Refresh an unchanged export, but defer deletion until a stable run.
+                    self.logger.warning("XMP metadata changed during this run for %s", target)
+                elif previous.protected:
                     self.logger.warning("Conflicting XMP metadata: keeping existing %s", target)
                 else:
                     self.logger.warning(
@@ -169,12 +172,12 @@ class SidecarTracker:
                     )
             if previous.protected or previous.record_name < name:
                 return None
-            # A lower name wins even if its metadata matches. A third entry
-            # must be compared with the lowest name seen so far.
             if previous.digest == digest:
-                self._seen[path] = previous._replace(record_name=name)
+                # A third entry must be compared with the lowest name seen so far.
+                if name < previous.record_name:
+                    self._seen[path] = previous._replace(record_name=name)
                 return None
-            if not self.dry_run and sidecar_digest(target) != previous.digest:
+            if not self.dry_run and sidecar_fingerprint(target)["sha256"] != previous.digest.hex():
                 raise ValueError("sidecar changed since this run wrote it")
             self._seen[path] = previous._replace(record_name=name, digest=digest)
             return previous.master_id, content
@@ -186,12 +189,15 @@ class SidecarTracker:
     def write_failed(self, path: str) -> None:
         self._failed.add(path)
 
-    def verified_writer(self, path: str) -> str:
-        """Check the final bytes before attributing a file to its cleanup owners."""
+    def verified_writer(self, path: str) -> tuple[str, FileRecord]:
+        """Return the writer and the exact fingerprint that passed verification."""
         writer = self._seen[path]
-        if path in self._failed or sidecar_digest(Path(path + ".xmp")) != writer.digest:
+        if path in self._failed:
+            raise ValueError("XMP write failed during the scan")
+        verified = sidecar_fingerprint(Path(path + ".xmp"))
+        if verified["sha256"] != writer.digest.hex():
             raise ValueError("XMP changed during the scan")
-        return writer.master_id
+        return writer.master_id, verified
 
     def can_delete(self, paths: tuple[str, ...]) -> bool:
         """A deliberately preserved sidecar is not a failed write."""

@@ -197,18 +197,41 @@ class PruneSnapshot:
                     raise ValueError("Invalid file in pruning snapshot")
         self.files = files
 
+    def _relative(self, target: Path) -> str:
+        return str((target.parent.resolve() / target.name).relative_to(self.directory))
+
     def tracked_sidecar(self, asset_id: str, target: Path) -> FileRecord | None:
         """Look up an existing fingerprint without adopting or refreshing the file."""
-        absolute = target.parent.resolve() / target.name
-        relative = str(absolute.relative_to(self.directory))
-        return self.files.get(asset_id, {}).get(relative)
+        return self.files.get(asset_id, {}).get(self._relative(target))
 
-    def record(self, asset_id: str, created_paths: tuple[str, ...]) -> None:
+    def record_shared_sidecar(
+        self, writer: str, target: Path, owners: set[str], verified: FileRecord
+    ) -> None:
+        """Reuse the verified export for every owner. A later edit must stay untracked."""
+        relative = self._relative(target)
+        if relative not in self.files.get(writer, {}):
+            return
+        self._local_path(relative)
+        for owner in owners:
+            self.files.setdefault(owner, {})[relative] = verified
+
+    def record(
+        self,
+        asset_id: str,
+        created_paths: tuple[str, ...],
+        *,
+        verify_sidecar: Callable[[str], tuple[str, FileRecord]] | None = None,
+    ) -> None:
         for created_path in created_paths:
-            absolute = Path(created_path).parent.resolve() / Path(created_path).name
-            relative = str(absolute.relative_to(self.directory))
+            relative = self._relative(Path(created_path))
             path = self._local_path(relative)
-            self.files.setdefault(asset_id, {})[relative] = file_record(path)
+            if verify_sidecar is not None and created_path.endswith(".xmp"):
+                writer, record = verify_sidecar(created_path.removesuffix(".xmp"))
+                if writer != asset_id:
+                    raise ValueError("Unexpected XMP writer")
+            else:
+                record = file_record(path)
+            self.files.setdefault(asset_id, {})[relative] = record
 
     def _adopt(self, planned: dict[str, set[str]]) -> dict[str, FileRecord]:
         retained: set[str] = set()

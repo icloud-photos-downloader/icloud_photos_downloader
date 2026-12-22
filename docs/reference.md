@@ -124,8 +124,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
     This check applies to quarantine. When exporting XMP, icloudpd can refresh
     its own sidecars even if an older version or an interrupted run left a stale
     fingerprint. Local edits that still identify icloudpd as the XMP writer
-    can therefore be overwritten. A successful run updates the fingerprint
-    of a refreshed, tracked sidecar.
+    can therefore be overwritten. For new and refreshed tracked sidecars,
+    icloudpd saves the fingerprint it verified against the exported XMP.
+    A later edit cannot become the baseline for quarantine during that scan.
 
     A separate, full inventory is read even when downloads are limited by
     `--recent`, `--until-found`, albums or date/type filters. Hidden photos count
@@ -928,9 +929,15 @@ code 2 without doing anything. The rejected combinations are listed with each op
     the item in iCloud if rendering or writing its XMP failed or a conflict is
     already known for that path. A version change, updated metadata or a
     deliberately preserved sidecar (including a link) does not prevent deletion.
-    After an item is deleted from iCloud, later entries cannot replace its XMP
-    during the same run. On a subsequent run, the remaining entry can replace
-    that XMP with its own metadata.
+    If the same entry appears in two albums with different XMP metadata,
+    icloudpd refreshes its unchanged export with the last version seen and
+    skips further deletion attempts for that path during the run.
+
+    After a confirmed iCloud deletion, icloudpd protects that entry's XMP
+    for the rest of the run, including automatic retries of interrupted listings.
+    If the connection fails during deletion and the result is uncertain, icloudpd
+    stops the current pass without retrying the request. On a subsequent run,
+    the remaining entry can replace that XMP with its own metadata.
 
     ```{versionadded} 1.25.0
     ```

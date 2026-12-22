@@ -1895,10 +1895,16 @@ def core_single_run(
         or not sys.stdout.isatty()
     )
     listing_incomplete = False
+    # Keep deletion protections across immediate retries. Each cleanup attempt
+    # starts a fresh scan with its own manifest or snapshot.
+    deleting_from_icloud = (
+        user_config.delete_after_download or user_config.keep_icloud_recent_days is not None
+    )
+    deleted_records: set[str] = set()
+    sidecars: SidecarTracker | None = None
     while True:  # retry loop (not watch - only for immediate retries)
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
-        sidecars: SidecarTracker | None = None
         captured_responses: List[Mapping[str, Any]] = []
 
         def append_response(captured: List[Mapping[str, Any]], response: Mapping[str, Any]) -> None:
@@ -2025,7 +2031,11 @@ def core_single_run(
                                 logger.debug("Orphan-pruning setup failed", exc_info=True)
                     prune_complete = True
 
-                    if user_config.xmp_sidecar and not global_config.only_print_filenames:
+                    if (
+                        user_config.xmp_sidecar
+                        and not global_config.only_print_filenames
+                        and (sidecars is None or not deleting_from_icloud)
+                    ):
                         sidecars = SidecarTracker(
                             logger, dry_run=user_config.dry_run, prune=prune_snapshot
                         )
@@ -2201,7 +2211,11 @@ def core_single_run(
                                         prune_complete = False
                                     try:
                                         prune_snapshot.record(
-                                            item.id, download_result.created_paths
+                                            item.id,
+                                            download_result.created_paths,
+                                            verify_sidecar=sidecars.verified_writer
+                                            if sidecars is not None
+                                            else None,
                                         )
                                     except Exception as error:
                                         logger.warning("Skipping orphan pruning: %s", error)
@@ -2286,16 +2300,16 @@ def core_single_run(
                                             ),
                                         )
 
-                                if (
-                                    should_delete
-                                    and sidecars is not None
-                                    and not sidecars.can_delete(download_result.expected_paths)
-                                ):
-                                    logger.warning(
-                                        "Keeping %s in iCloud: XMP write failed or metadata conflicts",
-                                        item.calculate_filename(),
-                                    )
-                                    should_delete = False
+                                if should_delete and sidecars is not None:
+                                    if not sidecars.can_delete(download_result.expected_paths):
+                                        logger.warning(
+                                            "Keeping %s in iCloud: XMP write failed or metadata conflicts",
+                                            item.calculate_filename(),
+                                        )
+                                        should_delete = False
+                                    elif item._asset_record["recordName"] in deleted_records:
+                                        # A stale page can still list an already deleted record.
+                                        should_delete = False
                                 if should_delete:
                                     # Create filename cleaner and builder for delete operations
                                     filename_cleaner_for_delete = build_filename_cleaner(
@@ -2312,17 +2326,27 @@ def core_single_run(
                                             filename_builder_for_delete,
                                         )
                                     else:
-                                        deleted = delete_photo(
-                                            logger,
-                                            library_object,
-                                            item,
-                                            filename_builder_for_delete,
-                                        )
+                                        try:
+                                            deleted = delete_photo(
+                                                logger,
+                                                library_object,
+                                                item,
+                                                filename_builder_for_delete,
+                                            )
+                                        except (RequestException, PyiCloudConnectionErrorException):
+                                            if sidecars is None:
+                                                raise
+                                            # Apple may have applied the change before the response failed.
+                                            logger.error(
+                                                "Cannot confirm iCloud deletion of %s. Stopping without retrying.",
+                                                item.calculate_filename(),
+                                            )
+                                            return 1
 
-                                    # retrier(delete_local, error_handler)
-                                    # a dry run deletes nothing, so the next page still starts after this asset
+                                    # A dry run leaves the album offset unchanged.
                                     if deleted and not user_config.dry_run:
                                         if sidecars is not None:
+                                            deleted_records.add(item._asset_record["recordName"])
                                             sidecars.protect_deleted(download_result.expected_paths)
                                         photo_album.increment_offset(-1)
                                         deleted_in_album += 1
@@ -2457,20 +2481,16 @@ def core_single_run(
                                 auto_delete_complete = prune_complete = False
                                 break
                             try:
-                                writer = sidecars.verified_writer(path)
+                                writer, verified = sidecars.verified_writer(path)
                                 sidecar_path = path + ".xmp"
                                 if auto_delete_manifest is not None and auto_delete_complete:
                                     auto_delete_manifest.record_shared_sidecar(
                                         writer, sidecar_path, owners
                                     )
                                 if prune_snapshot is not None and prune_complete:
-                                    if (
-                                        prune_snapshot.tracked_sidecar(writer, Path(sidecar_path))
-                                        is None
-                                    ):
-                                        continue
-                                    for owner in owners:
-                                        prune_snapshot.record(owner, (sidecar_path,))
+                                    prune_snapshot.record_shared_sidecar(
+                                        writer, Path(sidecar_path), owners, verified
+                                    )
                             except (OSError, ValueError) as error:
                                 logger.warning(
                                     "Skipping cleanup: cannot track XMP sidecar: %s", error

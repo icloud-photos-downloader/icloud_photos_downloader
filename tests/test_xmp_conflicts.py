@@ -11,6 +11,12 @@ from xml.etree import ElementTree
 
 import pytest
 from requests import Response
+from requests.exceptions import (
+    ChunkedEncodingError,
+    ContentDecodingError,
+    StreamConsumedError,
+    UnrewindableBodyError,
+)
 
 from foundation import version_info
 from icloudpd.autodelete_manifest import AutoDeleteManifest
@@ -19,10 +25,12 @@ from icloudpd.cli import parse
 from icloudpd.prune import PruneSnapshot, file_record
 from icloudpd.status import StatusExchange
 from icloudpd.xmp_sidecar import SidecarTracker, generate_xmp_file
+from pyicloud_ipd.exceptions import PyiCloudAPIResponseException, PyiCloudConnectionErrorException
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.services.photos import PhotoAsset
 from pyicloud_ipd.version_size import AssetVersionSize
 from tests.test_autodelete_integration import library
+from tests.test_prune import album
 from tests.test_shared_master_assets import FakeAlbum, make_library
 
 LOGGER = logging.getLogger(__name__)
@@ -73,6 +81,7 @@ def sync(
     *flags: str,
     exchange: StatusExchange | None = None,
     listing: Iterator[PhotoAsset] | None = None,
+    current: mock.MagicMock | None = None,
 ) -> int:
     global_config, users = parse(
         [
@@ -87,7 +96,8 @@ def sync(
         ]
     )
     client = mock.MagicMock()
-    current = library(*items)
+    if current is None:
+        current = library(*items)
     if listing is not None:
         current.all.__iter__.side_effect = lambda: listing
     if users[0].prune_orphans:
@@ -167,6 +177,154 @@ def test_later_entry_cannot_overwrite_the_xmp_of_a_deleted_asset(
     # Only the surviving entry is listed on the next run.
     assert sync(tmp_path, items[1:], "--xmp-sidecar") == 0
     assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
+
+
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("policy", list(FileMatchPolicy))
+def test_retry_after_confirmed_delete_preserves_the_first_xmp(
+    tmp_path: Path,
+    delete: tuple[str, ...],
+    order: tuple[int, int],
+    policy: FileMatchPolicy,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    items = shared(order)
+    current = library(*items)
+
+    def interrupted() -> Iterator[PhotoAsset]:
+        yield items[0]
+        # The next listing no longer includes the successfully deleted asset.
+        current.all.__len__.return_value = 1
+        raise ChunkedEncodingError("next page interrupted")
+
+    current.all.__iter__.side_effect = [interrupted(), iter(items[1:])]
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert (
+            sync(
+                tmp_path,
+                items,
+                "--xmp-sidecar",
+                "--file-match-policy",
+                policy.value,
+                *delete,
+                current=current,
+            )
+            == 0
+        )
+    assert current.all.__iter__.call_count == 2
+    remove.assert_called_once()
+    assert remove.call_args.args[2] is items[0]
+    assert caplog.text.count("Conflicting XMP") == 1
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == ("5" if order[0] == 0 else None)
+
+
+def test_retry_does_not_delete_a_replayed_record_twice(tmp_path: Path) -> None:
+    items = shared((0, 1))
+    items[1]._asset_record["fields"]["assetDate"]["value"] += 86_400_000
+    current = library(*items)
+
+    def interrupted() -> Iterator[PhotoAsset]:
+        yield items[0]
+        raise ChunkedEncodingError("retry with a stale first page")
+
+    current.all.__iter__.side_effect = [interrupted(), iter(items)]
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert (
+            sync(
+                tmp_path, items, "--xmp-sidecar", "--keep-icloud-recent-days", "30", current=current
+            )
+            == 0
+        )
+    assert [call.args[2] for call in remove.call_args_list] == items
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ChunkedEncodingError,
+        ContentDecodingError,
+        StreamConsumedError,
+        UnrewindableBodyError,
+        PyiCloudConnectionErrorException,
+    ],
+)
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_unknown_delete_result_stops_without_retrying(
+    tmp_path: Path,
+    error: type[Exception],
+    delete: tuple[str, ...],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    items = shared((1, 0))
+    current = library(*items)
+    with mock.patch(
+        "icloudpd.base.delete_photo", side_effect=[error("response lost"), True, True]
+    ) as remove:
+        assert sync(tmp_path, items, "--xmp-sidecar", *delete, current=current) == 1
+    remove.assert_called_once()
+    current.all.__iter__.assert_called_once()
+    assert "Cannot confirm iCloud deletion" in caplog.text
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") is None
+
+
+def test_connection_error_without_xmp_uses_existing_error_handler(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        mock.patch(
+            "icloudpd.base.delete_photo", side_effect=PyiCloudConnectionErrorException("offline")
+        ) as remove,
+        caplog.at_level(logging.INFO),
+    ):
+        assert sync(tmp_path, shared((0,)), "--keep-icloud-recent-days", "30") == 1
+    remove.assert_called_once()
+    assert "offline" in caplog.text
+    assert "Cannot confirm iCloud deletion" not in caplog.text
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_same_asset_in_two_albums_after_an_explicit_refusal(
+    tmp_path: Path, changed: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second = shared((1,))[0], shared((1,))[0]
+    first._asset_record["recordChangeTag"] = "revision-1"
+    second._asset_record["recordChangeTag"] = "revision-2"
+    second._asset_record["fields"]["isFavorite"]["value"] = int(changed)
+    current = library(first)
+    current.albums = {"First": album(first), "Second": album(second)}
+    current.params = {}
+    current.service_endpoint = "https://example.invalid"
+    current.session = mock.MagicMock()
+    current.session.post.side_effect = [
+        PyiCloudAPIResponseException("item changed", "TRY_AGAIN_LATER"),
+        Response(),
+    ]
+    assert (
+        sync(
+            tmp_path,
+            [first],
+            "--xmp-sidecar",
+            "--album",
+            "First",
+            "--album",
+            "Second",
+            "--keep-icloud-recent-days",
+            "30",
+            current=current,
+        )
+        == 0
+    )
+    (target,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == ("5" if changed else None)
+    assert current.session.post.call_count == (1 if changed else 2)
+    assert ("XMP metadata changed" in caplog.text) == changed
 
 
 @pytest.mark.parametrize(
@@ -522,6 +680,91 @@ def test_prune_refreshes_sidecar_with_stale_fingerprint(tmp_path: Path, interrup
     assert ElementTree.parse(target).findtext(".//{*}title") == "Title Here"
     key = str(target.relative_to(tmp_path))
     assert json.loads(snapshot.read_text())["files"]["M0"][key] == file_record(target)
+
+
+def test_prune_rejects_a_different_writer_for_a_new_sidecar(tmp_path: Path) -> None:
+    snapshot = PruneSnapshot(str(tmp_path), "test", dry_run=True)
+    target = tmp_path / "image.JPG.xmp"
+    target.write_bytes(b"other writer")
+    with pytest.raises(ValueError, match="Unexpected XMP writer"):
+        snapshot.record("M0", (str(target),), verify_sidecar=lambda _: ("M1", file_record(target)))
+    assert not snapshot.files
+
+
+def test_prune_keeps_previous_snapshot_on_failed_refresh(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    flags = ("--xmp-sidecar", "--library", "SharedSync-test", "--prune-orphans")
+    assert sync(tmp_path, shared((1,)), *flags) == 0
+    snapshot = tmp_path / PruneSnapshot.filename
+    before = snapshot.read_bytes()
+    with mock.patch("pathlib.Path.write_bytes", side_effect=OSError("disk full")):
+        assert sync(tmp_path, shared((0,)), *flags) == 0
+    assert snapshot.read_bytes() == before
+    assert "XMP write failed during the scan" in caplog.text
+
+
+def test_prune_rejects_an_edit_before_the_first_fingerprint(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_bytes = Path.write_bytes
+
+    def edit_after_write(target: Path, data: bytes) -> int:
+        written = write_bytes(target, data)
+        if target.suffix == ".xmp":
+            write_bytes(target, data + b"\n<!-- external edit -->")
+        return written
+
+    with mock.patch.object(Path, "write_bytes", edit_after_write):
+        assert (
+            sync(
+                tmp_path,
+                shared((1,)),
+                "--xmp-sidecar",
+                "--library",
+                "SharedSync-test",
+                "--prune-orphans",
+            )
+            == 0
+        )
+    (target,) = tmp_path.rglob("*.xmp")
+    assert target.read_bytes().endswith(b"<!-- external edit -->")
+    assert not (tmp_path / PruneSnapshot.filename).exists()
+    assert "XMP changed during the scan" in caplog.text
+
+
+def test_prune_does_not_adopt_an_edit_after_verification(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    flags = ("--xmp-sidecar", "--library", "SharedSync-test", "--prune-orphans")
+    assert sync(tmp_path, shared((1,)), *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    verify = SidecarTracker.verified_writer
+    verified = []
+
+    def edit_after_verification(tracker: SidecarTracker, path: str) -> object:
+        result = verify(tracker, path)
+        verified.append(file_record(target))
+        target.write_bytes(target.read_bytes() + b"\n<!-- external edit -->")
+        return result
+
+    with mock.patch.object(SidecarTracker, "verified_writer", edit_after_verification):
+        assert sync(tmp_path, shared((0,)), *flags) == 0
+    edited = target.read_bytes()
+    assert edited.endswith(b"<!-- external edit -->")
+    key = str(target.relative_to(tmp_path))
+    saved = json.loads((tmp_path / PruneSnapshot.filename).read_text())
+    assert [saved["files"]["M0"][key]] == verified
+
+    # Drop M0 from a non-empty inventory. Only its untouched media can move.
+    other = shared((2,))[0]
+    other._master_record = dict(other._master_record, recordName="M2")
+    other._asset_record["fields"]["masterRef"]["value"]["recordName"] = "M2"
+    other._asset_record["fields"]["assetDate"]["value"] += 86_400_000
+    assert sync(tmp_path, [other], *flags) == 0
+    assert target.read_bytes() == edited
+    assert "Keeping changed file" in caplog.text
+    assert list((tmp_path / PruneSnapshot.quarantine).rglob("*.JPG"))
 
 
 def test_foreign_sidecar_does_not_interrupt_auto_delete_tracking(tmp_path: Path) -> None:
