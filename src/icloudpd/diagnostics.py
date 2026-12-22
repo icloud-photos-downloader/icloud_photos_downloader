@@ -31,12 +31,23 @@ _SENSITIVE_KEY = re.compile(
 
 # Exact keys (lowercased) whose values are sensitive but whose names are
 # too generic for substring matching: "wrappingKey" is the asset's
-# encryption key, but matching "key" would hide unrelated fields, and
-# "locationEnc" is plain base64 of the photo's GPS location.
-_SENSITIVE_EXACT_KEYS = frozenset({"wrappingkey", "locationenc"})
+# encryption key, but matching "key" would hide unrelated fields. The
+# location keys carry the photo's GPS location ("locationEnc" and
+# "locationV2Enc" as plain base64, the other two as coordinates), but
+# matching "location" would also hide e.g. "locationName".
+_SENSITIVE_EXACT_KEYS = frozenset(
+    {
+        "wrappingkey",
+        "locationenc",
+        "locationv2enc",
+        "locationlatitude",
+        "locationlongitude",
+    }
+)
 
 _URL = re.compile(r"^https?://", re.IGNORECASE)
 
+    
 
 def _redact_url(value: str) -> str:
     """Keep the scheme and host of a URL, drop the path and query.
