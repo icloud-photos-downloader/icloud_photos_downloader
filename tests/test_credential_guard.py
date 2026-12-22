@@ -62,6 +62,9 @@ class RedactSensitiveTestCase(TestCase):
                 {
                     "wrappingKey": "a2V5LW1hdGVyaWFs",
                     "locationEnc": "eyJsYXQiOjEuMH0=",
+                    "locationV2Enc": "eyJsYXQiOjIuMH0=",
+                    "locationLatitude": 22.3193,
+                    "locationLongitude": 114.1694,
                     # exact-key matching must not hide unrelated fields
                     # that merely contain "key" or "location"
                     "sortKey": "2026-12-15",
@@ -71,6 +74,9 @@ class RedactSensitiveTestCase(TestCase):
         )
         self.assertEqual(redacted["wrappingKey"], REDACTED)
         self.assertEqual(redacted["locationEnc"], REDACTED)
+        self.assertEqual(redacted["locationV2Enc"], REDACTED)
+        self.assertEqual(redacted["locationLatitude"], REDACTED)
+        self.assertEqual(redacted["locationLongitude"], REDACTED)
         self.assertEqual(redacted["sortKey"], "2026-12-15")
         self.assertEqual(redacted["locationName"], "Hong Kong")
 
