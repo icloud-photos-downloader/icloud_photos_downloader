@@ -100,3 +100,30 @@ class SharedMasterAssetsTestCase(TestCase):
         got = self.yielded(30, {5: 4, 6: 4, 20: 19}, 10)
         self.assertEqual(got, [f"A{i}" for i in range(30)])
         self.assertEqual(len(set(got)), 30)
+
+
+class PageWithoutAssetsTestCase(TestCase):
+    def test_log_says_what_the_last_page_held(self) -> None:
+        # the listing stops at a page without CPLAsset records; the log says what that page held,
+        # with record types only (#1562)
+        class Album(FakeAlbum):
+            def photos_request(self) -> Any:
+                if self.offset < 2:
+                    return super().photos_request()
+                return FakeResponse(
+                    {
+                        "records": [
+                            {"recordType": "CPLMaster", "recordName": "M9", "fields": {}},
+                            {"recordType": "CPLMaster", "recordName": "M8", "fields": {}},
+                        ]
+                    }
+                )
+
+        album = Album(make_library(5, {}), page_size=2)
+        with self.assertLogs("pyicloud_ipd.services.photos", level="DEBUG") as logs:
+            got = [p._asset_record["recordName"] for p in album.photos]
+        self.assertEqual(["A0", "A1"], got)
+        self.assertEqual(
+            ["Listing at position 2 returned no assets: 2 records (CPLMaster: 2)"],
+            [record.getMessage() for record in logs.records],
+        )
