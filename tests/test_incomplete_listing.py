@@ -9,6 +9,7 @@ is only an error when iCloud still returns assets when asked again.
 """
 
 import inspect
+import logging
 import os
 from typing import Any, Generator, List, cast
 from unittest import TestCase, mock
@@ -67,7 +68,7 @@ class IncompleteListingTestCase(TestCase):
             output,
         )
         self.assertNotIn("have been downloaded", output)
-        self.assertEqual(3, ended_early.call_args.args[1])
+        self.assertEqual(3, ended_early.call_args.args[2])
 
     def test_count_with_items_icloud_does_not_list_is_not_an_error(self) -> None:
         with (
@@ -119,7 +120,12 @@ class FakeAlbum:
 
 class ListingEndedEarlyTestCase(TestCase):
     def check(self, album: FakeAlbum, size: int) -> bool:
-        return _listing_ended_early(cast(PhotoAlbum, album), size)
+        with self.assertLogs("icloudpd.test", level="DEBUG") as logs:
+            result = _listing_ended_early(
+                logging.getLogger("icloudpd.test"), cast(PhotoAlbum, album), size
+            )
+        self.messages = [record.getMessage() for record in logs.records]
+        return result
 
     def test_nothing_more_when_asked_again(self) -> None:
         # 3,817 listed of 3,832 counted (#1523)
@@ -140,3 +146,17 @@ class ListingEndedEarlyTestCase(TestCase):
 
     def test_failed_request_counts_as_ended_early(self) -> None:
         self.assertTrue(self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20))
+
+    def test_log_says_what_asking_again_returned(self) -> None:
+        # the log tells an asset found again apart from a failed request (#1562)
+        self.check(FakeAlbum(range(3000, 3832), stopped_at=1500), 3832)
+        self.assertEqual(["Asking iCloud again at position 3831 returned an asset"], self.messages)
+        self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20)
+        self.assertEqual(
+            ["Asking iCloud again at position 10 failed: ConnectionError('no answer')"],
+            self.messages,
+        )
+        self.check(FakeAlbum(range(3817), stopped_at=3817), 3832)
+        self.assertEqual(
+            ["Asking iCloud again at positions 3817 and 3831 returned no asset"], self.messages
+        )
