@@ -520,6 +520,7 @@ def downloader_for(
         *,
         auto_delete_manifest: AutoDeleteManifest | None = None,
         sidecars: SidecarTracker | None = None,
+        planned_download_sizes: dict[str, int] | None = None,
     ) -> DownloadResult:
         target = tmp_path / f"{item.id}.JPG"
         if target.exists():

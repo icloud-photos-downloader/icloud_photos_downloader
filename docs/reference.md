@@ -933,8 +933,24 @@ code 2 without doing anything. The rejected combinations are listed with each op
     icloudpd refreshes its unchanged export with the last version seen and
     skips further deletion attempts for that path during the run.
 
+    Before deletion, icloudpd checks that an XMP it wrote during this run is
+    still present and unchanged. If a refused deletion or listing retry sees
+    the same entry again with unchanged metadata after its XMP disappeared,
+    icloudpd writes it again.
+    If the XMP was edited, or disappears just before deletion, the asset stays
+    in iCloud. A deliberately preserved sidecar remains exempt from this check.
+
+    With `--xmp-sidecar --dry-run`, icloudpd remembers media it would have saved
+    earlier in the run when resolving matching file names and size suffixes.
+    This keeps simulated XMP conflicts and iCloud deletions in step with those
+    paths while leaving the destination unchanged. A simulated download has no
+    EXIF bytes to inspect, so with `--set-exif-datetime` a later size mismatch
+    conservatively receives a size suffix.
+
     After a confirmed iCloud deletion, icloudpd protects that entry's XMP
     for the rest of the run, including automatic retries of interrupted listings.
+    If that export disappears before another entry sharing its path is processed,
+    the other entry remains in iCloud.
     If the connection fails during deletion and the result is uncertain, icloudpd
     stops the current pass without retrying the request. On a subsequent run,
     the remaining entry can replace that XMP with its own metadata.

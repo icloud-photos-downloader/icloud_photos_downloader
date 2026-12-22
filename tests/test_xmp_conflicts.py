@@ -5,6 +5,7 @@ import io
 import json
 import logging
 from collections.abc import Iterator
+from copy import deepcopy
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
@@ -240,6 +241,193 @@ def test_retry_does_not_delete_a_replayed_record_twice(tmp_path: Path) -> None:
             == 0
         )
     assert [call.args[2] for call in remove.call_args_list] == items
+
+
+@pytest.mark.parametrize("listing", ["albums", "retry"])
+@pytest.mark.parametrize("change", ["removed", "edited"])
+def test_repeated_asset_rechecks_its_xmp_before_deletion(
+    tmp_path: Path, listing: str, change: str
+) -> None:
+    item = shared((1,))[0]
+    item._asset_record["recordChangeTag"] = "first-revision"
+    current = library(item)
+    selection: tuple[str, ...]
+    if listing == "albums":
+        current.albums = {"First": album(item), "Second": album(item)}
+        selection = ("--album", "First", "--album", "Second")
+    else:
+
+        def interrupted() -> Iterator[PhotoAsset]:
+            yield item
+            raise ChunkedEncodingError("listing interrupted after a refused deletion")
+
+        current.all.__iter__.side_effect = [interrupted(), iter((item,))]
+        selection = ()
+
+    attempts = 0
+
+    current.params = {}
+    current.service_endpoint = "https://example.invalid"
+    current.session = mock.MagicMock()
+
+    def delete_after_xmp_change(*_args: object, **_kwargs: object) -> Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            (sidecar,) = tmp_path.rglob("*.xmp")
+            if change == "removed":
+                sidecar.unlink()
+            else:
+                sidecar.write_bytes(b"edited outside icloudpd")
+            raise PyiCloudAPIResponseException("retry later", "TRY_AGAIN_LATER")
+        (sidecar,) = tmp_path.rglob("*.xmp")
+        assert sidecar.is_file()
+        assert ElementTree.parse(sidecar).findtext(".//{*}Rating") is None
+        return Response()
+
+    current.session.post.side_effect = delete_after_xmp_change
+    assert (
+        sync(
+            tmp_path,
+            [item],
+            "--xmp-sidecar",
+            "--keep-icloud-recent-days",
+            "1",
+            *selection,
+            current=current,
+        )
+        == 0
+    )
+
+    (sidecar,) = tmp_path.rglob("*.xmp")
+    if change == "removed":
+        assert current.session.post.call_count == 2
+        assert ElementTree.parse(sidecar).findtext(".//{*}Rating") is None
+    else:
+        current.session.post.assert_called_once()
+        assert sidecar.read_bytes() == b"edited outside icloudpd"
+
+
+def test_missing_xmp_immediately_before_deletion_keeps_asset(tmp_path: Path) -> None:
+    check = SidecarTracker.can_delete
+
+    def remove_before_check(tracker: SidecarTracker, paths: tuple[str, ...]) -> bool:
+        (sidecar,) = (Path(path) for path in paths if path.endswith(".xmp"))
+        sidecar.unlink()
+        return check(tracker, paths)
+
+    with (
+        mock.patch.object(SidecarTracker, "can_delete", remove_before_check),
+        mock.patch("icloudpd.base.delete_photo") as remove,
+    ):
+        assert sync(tmp_path, shared((1,)), "--xmp-sidecar", "--keep-icloud-recent-days", "1") == 0
+    remove.assert_not_called()
+
+
+def test_missing_xmp_after_confirmed_deletion_keeps_other_asset(tmp_path: Path) -> None:
+    items = shared((1, 2))
+    attempts = 0
+
+    def delete_then_remove_xmp(*_args: object) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            (sidecar,) = tmp_path.rglob("*.xmp")
+            sidecar.unlink()
+        return True
+
+    with mock.patch("icloudpd.base.delete_photo", side_effect=delete_then_remove_xmp) as remove:
+        assert sync(tmp_path, items, "--xmp-sidecar", "--keep-icloud-recent-days", "1") == 0
+    remove.assert_called_once()
+
+
+def test_recreated_identical_xmp_keeps_the_lowest_record_name(tmp_path: Path) -> None:
+    items = shared((2, 0, 1), 2)
+    assert [item._asset_record["recordName"] for item in items] == ["A2", "A0", "A1"]
+    for item in items:
+        item._asset_record["fields"]["isFavorite"]["value"] = int(
+            item._asset_record["recordName"] == "A1"
+        )
+
+    def remove_first_export() -> Iterator[PhotoAsset]:
+        yield items[0]
+        (sidecar,) = tmp_path.rglob("*.xmp")
+        sidecar.unlink()
+        yield from items[1:]
+
+    assert sync(tmp_path, items, "--xmp-sidecar", listing=remove_first_export()) == 0
+    (sidecar,) = tmp_path.rglob("*.xmp")
+    assert ElementTree.parse(sidecar).findtext(".//{*}Rating") is None
+
+
+@pytest.mark.parametrize(
+    "first_size,second_size,set_exif", [(5, 5, False), (5, 6, False), (6, 5, True)]
+)
+@pytest.mark.parametrize(
+    "delete", [("--keep-icloud-recent-days", "1"), ("--delete-after-download",)]
+)
+def test_dry_run_projects_size_suffix_before_xmp_conflict_and_deletion(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    first_size: int,
+    second_size: int,
+    set_exif: bool,
+    delete: tuple[str, ...],
+) -> None:
+    items = shared((0, 1))
+    second = items[1]
+    second._master_record = dict(deepcopy(second._master_record), recordName="M1")
+    second._asset_record["fields"]["masterRef"]["value"]["recordName"] = "M1"
+    items[0]._master_record["fields"]["resOriginalRes"]["value"]["size"] = first_size
+    second._master_record["fields"]["resOriginalRes"]["value"]["size"] = second_size
+    second._master_record["fields"]["resOriginalRes"]["value"]["downloadURL"] = (
+        "https://example.invalid/second"
+    )
+
+    def response(_session: object, url: str, _start: int = 0) -> Response:
+        result = Response()
+        result.status_code = 200
+        size = second_size if url.endswith("/second") else first_size
+        result.raw = io.BytesIO(b"photos" if size == 6 else b"photo")
+        return result
+
+    flags = (
+        "--xmp-sidecar",
+        "--file-match-policy",
+        FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX.value,
+        *delete,
+        *(("--set-exif-datetime",) if set_exif else ()),
+    )
+    expected_count = 1 if first_size == second_size else 2
+    media_names = (
+        ["test.JPG"]
+        if first_size == second_size
+        else sorted((f"test-{second_size}.JPG", "test.JPG"))
+    )
+    preview = tmp_path / "preview"
+    actual = tmp_path / "actual"
+    with (
+        caplog.at_level(logging.INFO),
+        mock.patch.object(PhotoAsset, "download", side_effect=response),
+    ):
+        with mock.patch("icloudpd.base.delete_photo") as remove:
+            assert sync(preview, items, *flags, "--dry-run") == 0
+        remove.assert_not_called()
+        preview_log = caplog.text
+        assert not list(preview.rglob("*"))
+        assert preview_log.count("[DRY RUN] Would download ") == expected_count
+        assert preview_log.count("[DRY RUN] Would delete ") == expected_count
+        assert (f"test-{second_size}.JPG" in preview_log) == (expected_count == 2)
+        assert ("Conflicting XMP metadata" in preview_log) == (expected_count == 1)
+
+        with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+            assert sync(actual, items, *flags) == 0
+        assert remove.call_count == expected_count
+
+    assert sorted(path.name for path in actual.rglob("*.JPG")) == media_names
+    assert sorted(path.name for path in actual.rglob("*.xmp")) == [
+        name + ".xmp" for name in media_names
+    ]
 
 
 @pytest.mark.parametrize(

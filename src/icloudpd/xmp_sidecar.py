@@ -103,6 +103,7 @@ class SidecarTracker:
         self._seen: dict[str, Sidecar] = {}
         self._conflicts: set[str] = set()
         self._failed: set[str] = set()
+        self._deleted_exports: set[str] = set()
         self.cleanup_owners: dict[str, set[str]] = {}
 
     def _keep_sidecar(self, path: str, master_id: str, digest: bytes) -> bool:
@@ -173,9 +174,16 @@ class SidecarTracker:
             if previous.protected or previous.record_name < name:
                 return None
             if previous.digest == digest:
-                # A third entry must be compared with the lowest name seen so far.
+                # The lowest name still wins when an identical export must be restored.
                 if name < previous.record_name:
                     self._seen[path] = previous._replace(record_name=name)
+                if not self.dry_run:
+                    info = _sidecar_stat(target)
+                    if info is None:
+                        # The earlier export vanished after a refused deletion or retry.
+                        return previous.master_id, content
+                    if sidecar_fingerprint(target)["sha256"] != previous.digest.hex():
+                        raise ValueError("sidecar changed since this run wrote it")
                 return None
             if not self.dry_run and sidecar_fingerprint(target)["sha256"] != previous.digest.hex():
                 raise ValueError("sidecar changed since this run wrote it")
@@ -202,7 +210,26 @@ class SidecarTracker:
     def can_delete(self, paths: tuple[str, ...]) -> bool:
         """A deliberately preserved sidecar is not a failed write."""
         media = (p.removesuffix(".xmp") for p in paths if p.endswith(".xmp"))
-        return all(p not in self._conflicts and p not in self._failed for p in media)
+        for path in media:
+            if path in self._conflicts or path in self._failed:
+                return False
+            previous = self._seen.get(path)
+            if (
+                previous is None
+                or self.dry_run
+                or (previous.protected and path not in self._deleted_exports)
+            ):
+                continue
+            try:
+                if sidecar_fingerprint(Path(path + ".xmp"))["sha256"] != previous.digest.hex():
+                    raise ValueError("sidecar changed since this run wrote it")
+            except (OSError, ValueError) as error:
+                self.write_failed(path)
+                self.logger.warning(
+                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", path, error
+                )
+                return False
+        return True
 
     def preserve(self, path: str) -> None:
         """A skipped write must not be mistaken for an icloudpd-owned refresh."""
@@ -213,7 +240,10 @@ class SidecarTracker:
         """A later entry must not replace the only metadata left for a deleted item."""
         for path in paths:
             if path.endswith(".xmp"):
-                self.preserve(path.removesuffix(".xmp"))
+                media = path.removesuffix(".xmp")
+                if not self._seen[media].protected:
+                    self._deleted_exports.add(media)
+                self.preserve(media)
 
 
 def generate_xmp_file(

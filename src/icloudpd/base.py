@@ -899,6 +899,7 @@ class Downloader(typing.Protocol):
         *,
         auto_delete_manifest: AutoDeleteManifest | None = None,
         sidecars: SidecarTracker | None = None,
+        planned_download_sizes: dict[str, int] | None = None,
     ) -> DownloadResult: ...
 
 
@@ -931,8 +932,21 @@ def download_builder(
     auto_delete_manifest: AutoDeleteManifest | None = None,
     auto_delete_requested: bool = False,
     sidecars: SidecarTracker | None = None,
+    planned_download_sizes: dict[str, int] | None = None,
 ) -> DownloadResult:
     """Download files, or inspect their selected paths without writing or fetching media."""
+
+    def exists_in_run(path: str) -> bool:
+        return os.path.isfile(path) or (
+            not inspect_only
+            and planned_download_sizes is not None
+            and path in planned_download_sizes
+        )
+
+    def size_in_run(path: str) -> int:
+        if planned_download_sizes is not None and path in planned_download_sizes:
+            return planned_download_sizes[path]
+        return os.stat(path).st_size
 
     try:
         created_date = photo.created.astimezone(get_localzone())
@@ -1057,13 +1071,13 @@ def download_builder(
                 expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
-        file_exists = os.path.isfile(download_path)
+        file_exists = exists_in_run(download_path)
         if not file_exists and download_size == AssetVersionSize.ORIGINAL:
             # Deprecation - We used to download files like IMG_1234-original.jpg,
             # so we need to check for these.
             # Now we match the behavior of iCloud for Windows: IMG_1234.jpg
             original_download_path = add_suffix_to_filename("-original", download_path)
-            file_exists = os.path.isfile(original_download_path)
+            file_exists = exists_in_run(original_download_path)
 
         if file_exists:
             # With --xmp-sidecar-only nothing is downloaded, so a local copy of a different
@@ -1073,10 +1087,14 @@ def download_builder(
                 and not xmp_sidecar_only
             ):
                 # for later: this crashes if download-size medium is specified
-                file_size = os.stat(original_download_path or download_path).st_size
+                file_size = size_in_run(original_download_path or download_path)
                 photo_size = version.size
                 if file_size != photo_size and not (
                     set_exif_datetime
+                    and (
+                        planned_download_sizes is None
+                        or (original_download_path or download_path) not in planned_download_sizes
+                    )
                     and exif_datetime.has_own_exif_date(
                         logger,
                         original_download_path or download_path,
@@ -1088,7 +1106,7 @@ def download_builder(
                     download_path = add_size_suffix(download_path, photo_size)
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
-                    file_exists = os.path.isfile(download_path)
+                    file_exists = exists_in_run(download_path)
             if file_exists:
                 found_existing = True
                 logger.debug("%s already exists", truncate_middle(download_path, 96))
@@ -1124,6 +1142,8 @@ def download_builder(
                 present = present and download_result
 
                 if download_result:
+                    if dry_run and planned_download_sizes is not None:
+                        planned_download_sizes[download_path] = version.size
                     from foundation.core import compose
                     from foundation.string_utils import endswith, lower
 
@@ -1240,19 +1260,19 @@ def download_builder(
                 if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
                     expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
-            lp_file_exists = os.path.isfile(lp_download_path)
+            lp_file_exists = exists_in_run(lp_download_path)
 
             if only_print_filenames:
                 if (
                     lp_file_exists
                     and file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
                 ):
-                    lp_file_size = os.stat(lp_download_path).st_size
+                    lp_file_size = size_in_run(lp_download_path)
                     lp_photo_size = version.size
                     if lp_file_size != lp_photo_size:
                         lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                         logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
-                        lp_file_exists = os.path.isfile(lp_download_path)
+                        lp_file_exists = exists_in_run(lp_download_path)
                 if lp_file_exists:
                     found_existing = True
                 else:
@@ -1262,12 +1282,12 @@ def download_builder(
             else:
                 if lp_file_exists:
                     if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                        lp_file_size = os.stat(lp_download_path).st_size
+                        lp_file_size = size_in_run(lp_download_path)
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:
                             lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
-                            lp_file_exists = os.path.isfile(lp_download_path)
+                            lp_file_exists = exists_in_run(lp_download_path)
                     if lp_file_exists:
                         found_existing = True
                         logger.debug("%s already exists", truncate_middle(lp_download_path, 96))
@@ -1290,6 +1310,8 @@ def download_builder(
                     downloaded_any = downloaded_any or download_result
                     present = present and download_result
                     if download_result:
+                        if dry_run and planned_download_sizes is not None:
+                            planned_download_sizes[lp_download_path] = version.size
                         logger.info("Downloaded %s", truncated_path)
                         if not dry_run:
                             created_paths.append(lp_download_path)
@@ -1902,6 +1924,7 @@ def core_single_run(
     )
     deleted_records: set[str] = set()
     sidecars: SidecarTracker | None = None
+    planned_download_sizes: dict[str, int] = {}
     while True:  # retry loop (not watch - only for immediate retries)
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
@@ -2153,7 +2176,13 @@ def core_single_run(
                             downloader, icloud, auto_delete_manifest=auto_delete_manifest
                         )
                         if sidecars is not None:
-                            download_photo = partial(download_photo, sidecars=sidecars)
+                            download_photo = partial(
+                                download_photo,
+                                sidecars=sidecars,
+                                planned_download_sizes=planned_download_sizes
+                                if user_config.dry_run
+                                else None,
+                            )
 
                         for item in photos_bar:
                             try:
