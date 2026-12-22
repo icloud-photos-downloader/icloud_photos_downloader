@@ -1573,15 +1573,20 @@ def _listing_ended_early(
     On some accounts iCloud returns the first asset again (`first_listed` is its record name)
     for every position between the real end and such a count (#1562). So the first asset at
     the last position is no sign of more, but only if it already comes back right after the
-    stop: after an early end, that position is empty or holds an asset that wasn't listed.
+    stop, as measured there: after an early end, an empty position or an asset that wasn't
+    listed is expected instead.
     Anything that fails counts as ended early."""
 
     def ask(rank: int) -> str | None:
-        """Record name of the asset at exactly this position, None when there is none"""
+        """Record name of the asset iCloud returns at this position, None when there is none"""
         page = copy.copy(album)
         page.offset = rank
         page.page_size = 1
-        asset = next(page.photos, None)
+        try:
+            asset = next(page.photos, None)
+        except Exception as error:
+            logger.debug("Asking iCloud again at position %d failed: %r", rank, error)
+            raise
         if asset is None:
             logger.debug("Asking iCloud again at position %d returned no asset", rank)
             return None
@@ -1603,8 +1608,7 @@ def _listing_ended_early(
         if at_last != first_listed:
             return True
         return stopped + 1 < last and ask(stopped + 1) != first_listed
-    except Exception as error:
-        logger.debug("Asking iCloud again failed: %r", error)
+    except Exception:
         return True
 
 

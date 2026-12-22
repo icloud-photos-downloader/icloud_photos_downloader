@@ -354,6 +354,16 @@ def test_count_with_items_icloud_does_not_list_never_deletes(
     assert "--auto-delete skipped for this run" in caplog.text
 
 
+def test_download_asks_again_with_the_first_listed_item(
+    tmp_path: Path, media_writer: mock.MagicMock
+) -> None:
+    current = library(photo("first"), photo("second", "second.JPG"))
+    current.all.__len__.return_value = 3
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False) as ended_early:
+        assert run(tmp_path, current) == 0
+    assert ended_early.call_args.args[1:] == (current.all, 3, "first")
+
+
 def test_recently_deleted_counting_items_it_never_lists_still_deletes(
     tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -157,8 +157,8 @@ class ListingEndedEarlyTestCase(TestCase):
         self.assertEqual(3817, album.offset)
 
     def test_first_asset_again_right_after_the_end_is_nothing_more(self) -> None:
-        # listed and counted on accounts A and B (#1562), and a count that is 2 too high
-        for listed, counted in ((176, 183), (34, 84), (176, 178)):
+        # listed and counted on accounts A and B (#1562), and counts that are 3 and 2 too high
+        for listed, counted in ((176, 183), (34, 84), (176, 179), (176, 178)):
             with self.subTest(listed=listed, counted=counted):
                 album = FakeAlbum(
                     range(listed), stopped_at=listed, wraps_to_first=True, counted=counted
@@ -179,6 +179,18 @@ class ListingEndedEarlyTestCase(TestCase):
                 )
                 self.assertTrue(self.check(album, 183))
                 self.assertEqual([100, 182, 101], album.asked)
+
+    def test_early_end_just_before_the_count_is_seen(self) -> None:
+        # stopped at 100 with 103 counted: 101 is empty too, 102 returns the first asset
+        album = FakeAlbum(range(101, 101), stopped_at=100, wraps_to_first=True, counted=103)
+        self.assertTrue(self.check(album, 103))
+        self.assertEqual([100, 102, 101], album.asked)
+
+    def test_first_asset_where_the_listing_stopped_is_more(self) -> None:
+        # that position was empty during the listing, so iCloud's answers changed
+        album = FakeAlbum(range(10), stopped_at=11, wraps_to_first=True, counted=20)
+        self.assertTrue(self.check(album, 20))
+        self.assertEqual([11], album.asked)
 
     def test_another_asset_at_the_last_position_is_more(self) -> None:
         album = FakeAlbum(range(5, 20), stopped_at=3)
@@ -202,7 +214,8 @@ class ListingEndedEarlyTestCase(TestCase):
     def test_failed_request_counts_as_ended_early(self) -> None:
         self.assertTrue(self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20))
         self.assertEqual(
-            ["Asking iCloud again failed: ConnectionError('no answer')"], self.messages
+            ["Asking iCloud again at position 10 failed: ConnectionError('no answer')"],
+            self.messages,
         )
 
     def test_log_says_what_asking_again_returned(self) -> None:

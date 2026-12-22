@@ -84,6 +84,7 @@ def looked_up(album: RecentlyDeleted) -> List[str]:
         pytest.param(34, 84, True, id="account-B"),
         pytest.param(176, 177, True, id="count-1-too-high"),
         pytest.param(176, 178, True, id="count-2-too-high"),
+        pytest.param(176, 179, True, id="count-3-too-high"),
         pytest.param(176, 183, False, id="nothing-past-the-end"),
         pytest.param(415, 415, False, id="count-matches"),
     ],
@@ -95,5 +96,7 @@ def test_every_listed_item_is_looked_up_once(items: int, count: int, wraps: bool
 @pytest.mark.parametrize("empty", [1, 2, 50])
 def test_a_listing_that_stops_early_is_refused(empty: int) -> None:
     album = RecentlyDeleted(176, 183, True, empty=range(100, 100 + empty))
-    with pytest.raises(ValueError, match="counts 183 items but listed 100, .* ended early"):
+    with pytest.raises(
+        ValueError, match="counts 183 items but listed 100, .* may have ended early"
+    ):
         looked_up(album)

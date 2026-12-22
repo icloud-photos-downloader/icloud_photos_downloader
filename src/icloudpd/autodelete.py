@@ -64,14 +64,14 @@ def autodelete_photos(
         )
     if len(recently_deleted) < expected_count:
         # iCloud's count can include items it never lists (#1523, #1562). Only listed items
-        # are matched to local files, so those only mean fewer deletions; but a listing that
-        # stopped while iCloud still returns new items there was interrupted, and is refused
+        # are matched to local files, so those only mean fewer deletions. When asking again
+        # shows that more items follow, or fails, the listing was interrupted and is refused
         first_listed = recently_deleted[0]._asset_record["recordName"] if recently_deleted else None
         if listing_ended_early is None or listing_ended_early(album, expected_count, first_listed):
             raise ValueError(
                 "incomplete or changing Recently Deleted listing: iCloud counts "
                 f"{expected_count} items but listed {len(recently_deleted)}, and the listing "
-                "ended early"
+                "may have ended early"
             )
         logger.warning(
             "iCloud counts %d items in Recently Deleted but lists %d; files of the items it "
