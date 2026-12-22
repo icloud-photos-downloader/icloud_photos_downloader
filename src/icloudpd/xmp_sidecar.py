@@ -64,14 +64,24 @@ class Sidecar(NamedTuple):
     protected: bool = False
 
 
-def check_sidecar(target: Path) -> None:
-    info = target.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+def _sidecar_stat(target: Path) -> os.stat_result | None:
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return None
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
         raise ValueError(f"unsafe XMP destination {target}")
+    return info
+
+
+def _is_linked(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or info.st_nlink > 1
 
 
 def sidecar_digest(target: Path) -> bytes:
-    check_sidecar(target)
+    info = _sidecar_stat(target)
+    if info is None or _is_linked(info):
+        raise ValueError(f"cannot verify XMP sidecar {target}")
     with target.open("rb") as source:
         return hashlib.file_digest(source, "sha256").digest()
 
@@ -96,21 +106,19 @@ class SidecarTracker:
 
     def _keep_sidecar(self, path: str, master_id: str, digest: bytes) -> bool:
         target = Path(path + ".xmp")
-        if not os.path.lexists(target):
+        info = _sidecar_stat(target)
+        if info is None:
             return False
-        check_sidecar(target)
-        if self.prune is None:
-            return False
-
-        # A tracked local edit stays protected. An untracked sidecar can still
-        # be refreshed by its original tool without enrolling it in pruning.
-        tracked = self.prune.tracked_sidecar(master_id, target)
-        if tracked is None:
-            return False
-        if sidecar_digest(target).hex() != tracked["sha256"]:
+        if _is_linked(info):
+            self.logger.debug("Keeping linked XMP sidecar %s", target)
             return True
-        if digest.hex() != tracked["sha256"]:
-            self.cleanup_owners[path] = {master_id}
+
+        # Older versions and interrupted runs can leave a stale pruning fingerprint.
+        # Use it to schedule an update, never to decide whether we can refresh.
+        if self.prune is not None:
+            tracked = self.prune.tracked_sidecar(master_id, target)
+            if tracked is not None and digest.hex() != tracked["sha256"]:
+                self.cleanup_owners[path] = {master_id}
         return False
 
     def add(
@@ -127,10 +135,16 @@ class SidecarTracker:
             return None
         target = Path(path + ".xmp")
         try:
+            content = render_xmp(record, size)
+        except Exception as error:
+            self.write_failed(path)
+            self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
+            return None
+
+        try:
             name = record.get("recordName")
             if not isinstance(name, str) or not name:
                 raise ValueError("missing asset record name")
-            content = render_xmp(record, size)
             digest = hashlib.sha256(content).digest()
             previous = self._seen.get(path)
             if previous is None:
@@ -164,8 +178,8 @@ class SidecarTracker:
                 raise ValueError("sidecar changed since this run wrote it")
             self._seen[path] = previous._replace(record_name=name, digest=digest)
             return previous.master_id, content
-        except (KeyError, OSError, OverflowError, TypeError, ValueError) as error:
-            self._failed.add(path)
+        except (OSError, ValueError) as error:
+            self.write_failed(path)
             self.logger.warning("Could not prepare XMP sidecar %s: %s", target, error)
             return None
 
@@ -180,7 +194,7 @@ class SidecarTracker:
         return writer.master_id
 
     def can_delete(self, paths: tuple[str, ...]) -> bool:
-        """A deliberately preserved third-party XMP is not a failed write."""
+        """A deliberately preserved sidecar is not a failed write."""
         media = (p.removesuffix(".xmp") for p in paths if p.endswith(".xmp"))
         return all(p not in self._conflicts and p not in self._failed for p in media)
 
@@ -206,8 +220,13 @@ def generate_xmp_file(
 ) -> bytes | None:
     """Return the exact bytes written, or None when the sidecar was left alone."""
     sidecar_path: str = download_path + ".xmp"
+    info = _sidecar_stat(Path(sidecar_path))
+    if info is not None and _is_linked(info):
+        logger.debug("Keeping linked XMP sidecar %s", sidecar_path)
+        return None
+
     can_write_file: bool = True
-    if os.path.exists(sidecar_path) and os.path.getsize(sidecar_path) != 0:
+    if info is not None and info.st_size != 0:
         can_write_file = False
         try:
             root = ElementTree.parse(sidecar_path).getroot()

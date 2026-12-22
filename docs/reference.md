@@ -118,8 +118,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
     Each managed file is fingerprinted with its size and SHA-256. This reads new
     downloads once more, which can be
-    noticeable for large videos. Candidates are hashed again before being moved;
-    locally changed files are kept.
+    noticeable for large videos. Before moving a candidate, icloudpd checks
+    its fingerprint again and keeps the file if its contents have changed.
+
+    This check applies to quarantine. When exporting XMP, icloudpd can refresh
+    its own sidecars even if an older version or an interrupted run left a stale
+    fingerprint. Local edits that still identify icloudpd as the XMP writer
+    can therefore be overwritten. A successful run updates the fingerprint
+    of a refreshed, tracked sidecar.
 
     A separate, full inventory is read even when downloads are limited by
     `--recent`, `--until-found`, albums or date/type filters. Hidden photos count
@@ -901,8 +907,11 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Exports additional data as XMP sidecar files (default: don't export).
 
     icloudpd writes or refreshes each sidecar as it processes the item, including
-    on filtered runs. It leaves sidecars created by other tools alone. The same
-    rules apply to [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
+    on filtered runs. It leaves hard-linked files, symbolic links and sidecars
+    created by other tools alone. If icloudpd cannot render the XMP, it logs a
+    warning and continues with the other items. The same rules apply to
+    [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
+
     With [`--auto-delete`](auto-delete-parameter), an unavailable manifest still
     prevents changes to existing sidecars. Refreshing an untracked sidecar does
     not enroll it in [`--prune-orphans`](prune-orphans-parameter).
@@ -916,10 +925,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
     metadata from a full run.
 
     With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
-    the item in iCloud if writing its XMP failed or a conflict is already known
-    for that path. A version change, updated metadata or a sidecar from another
-    tool does not prevent deletion. After an item is deleted from iCloud, later
-    entries cannot replace its sidecar during the same run.
+    the item in iCloud if rendering or writing its XMP failed or a conflict is
+    already known for that path. A version change, updated metadata or a
+    deliberately preserved sidecar (including a link) does not prevent deletion.
+    After an item is deleted from iCloud, later entries cannot replace its XMP
+    during the same run. On a subsequent run, the remaining entry can replace
+    that XMP with its own metadata.
 
     ```{versionadded} 1.25.0
     ```

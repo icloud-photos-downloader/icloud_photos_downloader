@@ -1,5 +1,6 @@
 """Exercise XMP collisions after the final filename is resolved (#1569)."""
 
+import base64
 import io
 import json
 import logging
@@ -163,6 +164,9 @@ def test_later_entry_cannot_overwrite_the_xmp_of_a_deleted_asset(
     assert remove.call_args.args[2] is items[0]
     (target,) = tmp_path.rglob("*.xmp")
     assert ElementTree.parse(target).findtext(".//{*}Rating") is None
+    # Only the surviving entry is listed on the next run.
+    assert sync(tmp_path, items[1:], "--xmp-sidecar") == 0
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
 
 
 @pytest.mark.parametrize(
@@ -197,6 +201,59 @@ def test_foreign_sidecar_is_preserved_without_blocking_icloud_delete(
         assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete) == 0
     remove.assert_called_once()
     assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "foreign-hardlink", "symlink", "dangling"])
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_linked_sidecar_is_preserved_without_blocking_icloud_delete(
+    tmp_path: Path, kind: str, delete: tuple[str, ...]
+) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    backup = target.rename(tmp_path / "backup")
+    if kind == "foreign-hardlink":
+        backup.write_bytes(backup.read_bytes().replace(b"icloudpd ", b"editor "))
+    if kind in ("symlink", "dangling"):
+        target.symlink_to(backup if kind == "symlink" else tmp_path / "missing")
+    else:
+        target.hardlink_to(backup)
+    before = backup.read_bytes(), backup.stat().st_mtime_ns, target.lstat().st_ino
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete) == 0
+    remove.assert_called_once()
+    assert (backup.read_bytes(), backup.stat().st_mtime_ns, target.lstat().st_ino) == before
+    if kind == "dangling":
+        assert target.is_symlink() and not target.exists()
+    else:
+        assert target.samefile(backup)
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_direct_writer_preserves_linked_sidecar(tmp_path: Path, symlink: bool) -> None:
+    media = str(tmp_path / "test.jpg")
+    target = Path(media + ".xmp")
+    backup = tmp_path / "backup"
+    backup.touch()
+    if symlink:
+        target.symlink_to(backup)
+    else:
+        target.hardlink_to(backup)
+    record = shared((0,))[0]._asset_record
+    assert generate_xmp_file(LOGGER, media, record, False, AssetVersionSize.ORIGINAL) is None
+    assert target.samefile(backup) and backup.read_bytes() == b""
+
+
+def test_directory_in_place_of_sidecar_still_blocks_delete(tmp_path: Path) -> None:
+    assert sync(tmp_path, shared((0,)), "--xmp-sidecar") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    target.rename(tmp_path / "backup")
+    target.mkdir()
+    with mock.patch("icloudpd.base.delete_photo") as remove:
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", "--keep-icloud-recent-days", "30") == 0
+    remove.assert_not_called()
+    assert target.is_dir()
 
 
 @pytest.mark.parametrize("old_favorite", [0, 1])
@@ -423,13 +480,48 @@ def test_track_actual_sidecar(tmp_path: Path, cleanup: str) -> None:
     assert file_record(target) != recorded
     recorded = file_record(target)
     assert json.loads((tmp_path / state).read_text())["files"]["M0"][key] == recorded
-    target.write_bytes(target.read_bytes() + b"\n<!-- local edit -->")
+    # Auto-delete protects local edits. Both modes leave another tool's exports alone.
+    edited = target.read_bytes() + b"\n<!-- local edit -->"
+    if cleanup == "--prune-orphans":
+        edited = edited.replace(b"icloudpd ", b"editor ")
+    target.write_bytes(edited)
     assert sync(tmp_path, shared((0, 1)), *flags) == 0
-    assert target.read_bytes().endswith(b"<!-- local edit -->")
+    assert target.read_bytes() == edited
     saved = json.loads((tmp_path / state).read_text())
     assert saved["files"]["M0"][key] == recorded
     if cleanup == "--auto-delete":
         assert saved["generation"] == 3
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_prune_refreshes_sidecar_with_stale_fingerprint(tmp_path: Path, interrupted: bool) -> None:
+    flags = ("--xmp-sidecar", "--library", "SharedSync-test", "--prune-orphans")
+    items = shared((1,))
+    assert sync(tmp_path, items, *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    snapshot = tmp_path / PruneSnapshot.filename
+    original = snapshot.read_bytes()
+    fields = items[0]._asset_record["fields"]
+    fields["isFavorite"]["value"] = 1
+
+    def stop_after_refresh() -> Iterator[PhotoAsset]:
+        yield from items
+        raise KeyboardInterrupt
+
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            sync(tmp_path, items, *flags, listing=stop_after_refresh())
+    else:
+        # Older versions refreshed the XMP without updating the pruning snapshot.
+        assert sync(tmp_path, items, "--xmp-sidecar") == 0
+    assert snapshot.read_bytes() == original
+    assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
+
+    fields["captionEnc"] = {"type": "ENCRYPTED_BYTES", "value": "VGl0bGUgSGVyZQ=="}
+    assert sync(tmp_path, items, *flags) == 0
+    assert ElementTree.parse(target).findtext(".//{*}title") == "Title Here"
+    key = str(target.relative_to(tmp_path))
+    assert json.loads(snapshot.read_text())["files"]["M0"][key] == file_record(target)
 
 
 def test_foreign_sidecar_does_not_interrupt_auto_delete_tracking(tmp_path: Path) -> None:
@@ -443,8 +535,9 @@ def test_foreign_sidecar_does_not_interrupt_auto_delete_tracking(tmp_path: Path)
 
 
 @pytest.mark.parametrize("cleanup", ["--auto-delete", "--prune-orphans"])
-def test_edit_after_conflict_is_never_recorded_as_our_write(
-    tmp_path: Path, cleanup: str, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("change", ["edit", "hardlink", "symlink", "missing"])
+def test_change_after_conflict_is_never_recorded_as_our_write(
+    tmp_path: Path, cleanup: str, change: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     flags = ("--xmp-sidecar", "--library", "SharedSync-test", cleanup)
     assert sync(tmp_path, shared((0,)), *flags) == 0
@@ -455,14 +548,32 @@ def test_edit_after_conflict_is_never_recorded_as_our_write(
     original = state.read_bytes()
     items = shared((1, 0))
 
-    def edit_after_both() -> Iterator[PhotoAsset]:
-        yield from items
-        target.write_bytes(b"edited externally")
+    backup = tmp_path / "backup"
 
-    assert sync(tmp_path, items, *flags, listing=edit_after_both()) == 0
-    assert target.read_bytes() == b"edited externally"
+    def change_after_both() -> Iterator[PhotoAsset]:
+        yield from items
+        if change == "edit":
+            target.write_bytes(b"edited externally")
+        elif change == "hardlink":
+            backup.hardlink_to(target)
+        else:
+            target.rename(backup)
+            if change == "symlink":
+                target.symlink_to(backup)
+
+    assert sync(tmp_path, items, *flags, listing=change_after_both()) == 0
     assert state.read_bytes() == original
-    assert "XMP changed during the scan" in caplog.text
+    if change == "edit":
+        assert target.read_bytes() == b"edited externally"
+        assert "XMP changed during the scan" in caplog.text
+    else:
+        assert "cannot verify XMP sidecar" in caplog.text
+        assert ElementTree.parse(backup).findtext(".//{*}Rating") == "5"
+        if change == "missing":
+            assert not target.exists()
+        else:
+            assert target.samefile(backup)
+            assert target.is_symlink() == (change == "symlink")
 
 
 def test_filtered_prune_refreshes_but_does_not_adopt_an_existing_export(tmp_path: Path) -> None:
@@ -527,14 +638,48 @@ def test_distinct_masters_are_both_tracked(tmp_path: Path, cleanup: str) -> None
     assert tracked["M0"][key] == tracked["M1"][key] == file_record(target)
 
 
-def test_unexpected_error_is_not_swallowed_by_tracker(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["keywordsEnc", "locationEnc"])
+def test_malformed_plist_blocks_only_the_affected_delete(
+    tmp_path: Path, field: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    items = shared((0, 1))
+    items[0]._asset_record["fields"][field] = {
+        "type": "ENCRYPTED_BYTES",
+        "value": base64.b64encode(b'<?xml version="1.0"?><plist><array>').decode("ascii"),
+    }
+    items[1]._asset_record["fields"]["assetDate"]["value"] += 86_400_000
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert sync(tmp_path, items, "--xmp-sidecar", "--keep-icloud-recent-days", "30") == 0
+    remove.assert_called_once()
+    assert remove.call_args.args[2] is items[1]
+    assert caplog.text.count("Could not render XMP sidecar") == 1
+    first, second = sorted(tmp_path.rglob("*.JPG"))
+    assert not Path(str(first) + ".xmp").exists()
+    assert Path(str(second) + ".xmp").is_file()
+
+
+def test_unexpected_render_error_marks_path_as_failed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracker = SidecarTracker(LOGGER, dry_run=False)
+    path = str(tmp_path / "test.jpg")
+    with mock.patch("icloudpd.xmp_sidecar.render_xmp", side_effect=RuntimeError("unexpected")):
+        assert tracker.add(path, "M0", {"recordName": "A0"}, AssetVersionSize.ORIGINAL) is None
+    assert "unexpected" in caplog.text
+    assert not tracker.can_delete((path + ".xmp",))
+
+
+def test_unexpected_error_outside_render_is_not_swallowed(tmp_path: Path) -> None:
     tracker = SidecarTracker(LOGGER, dry_run=False)
     with (
-        mock.patch("icloudpd.xmp_sidecar.render_xmp", side_effect=RuntimeError("unexpected")),
+        mock.patch("icloudpd.xmp_sidecar.hashlib.sha256", side_effect=RuntimeError("unexpected")),
         pytest.raises(RuntimeError, match="unexpected"),
     ):
         tracker.add(
-            str(tmp_path / "test.jpg"), "M0", {"recordName": "A0"}, AssetVersionSize.ORIGINAL
+            str(tmp_path / "test.jpg"),
+            "M0",
+            shared((0,))[0]._asset_record,
+            AssetVersionSize.ORIGINAL,
         )
 
 
