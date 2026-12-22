@@ -153,45 +153,41 @@ class ListingEndedEarlyTestCase(TestCase):
         # 3,817 listed of 3,832 counted (#1523)
         album = FakeAlbum(range(3817), stopped_at=3817)
         self.assertFalse(self.check(album, 3832))
-        self.assertEqual([3817, 3818, 3831], album.asked)
+        self.assertEqual([3817, 3831], album.asked)
         self.assertEqual(3817, album.offset)
 
-    def test_first_asset_again_past_the_end_is_nothing_new(self) -> None:
-        # account A: 176 listed of 183 counted; position 176 returns nothing, 177 to 182 the
-        # first asset again (#1562)
-        album = FakeAlbum(range(176), stopped_at=176, wraps_to_first=True, counted=183)
-        self.assertFalse(self.check(album, 183))
-        self.assertEqual([176, 177, 182], album.asked)
-        self.assertEqual(
-            [
-                "Asking iCloud again at position 177 returned the first asset again",
-                "Asking iCloud again at position 182 returned the first asset again",
-                "Asking iCloud again at positions 176, 177, 182 returned no new asset",
-            ],
-            self.messages,
-        )
+    def test_first_asset_again_right_after_the_end_is_nothing_more(self) -> None:
+        # listed and counted on accounts A and B (#1562), and a count that is 2 too high
+        for listed, counted in ((176, 183), (34, 84), (176, 178)):
+            with self.subTest(listed=listed, counted=counted):
+                album = FakeAlbum(
+                    range(listed), stopped_at=listed, wraps_to_first=True, counted=counted
+                )
+                self.assertFalse(self.check(album, counted))
+                self.assertEqual(
+                    [listed, counted - 1] + ([listed + 1] if counted - listed > 2 else []),
+                    album.asked,
+                )
 
-    def test_first_asset_where_it_stopped_is_nothing_new(self) -> None:
-        # not measured, but the same answer at the position where the listing stopped
-        album = FakeAlbum(range(10), stopped_at=11, wraps_to_first=True, counted=20)
-        self.assertFalse(self.check(album, 12))
-        self.assertEqual([11, 11], album.asked)
+    def test_early_end_is_seen_when_the_last_position_returns_the_first_asset(self) -> None:
+        # #1390 on an account like that: 183 counted, 176 to list, but the listing stopped at
+        # 100 before a run of empty positions
+        for empty in (1, 2, 50):
+            with self.subTest(empty=empty):
+                album = FakeAlbum(
+                    range(100 + empty, 176), stopped_at=100, wraps_to_first=True, counted=183
+                )
+                self.assertTrue(self.check(album, 183))
+                self.assertEqual([100, 182, 101], album.asked)
 
-    def test_another_listed_asset_is_new(self) -> None:
-        # only the first asset is known to come back; any other asset means more follow
+    def test_another_asset_at_the_last_position_is_more(self) -> None:
         album = FakeAlbum(range(5, 20), stopped_at=3)
-        self.assertTrue(self.check(album, 20, first_listed="A0"))
+        self.assertTrue(self.check(album, 20))
+        self.assertEqual([3, 19], album.asked)
 
-    def test_asset_after_nothing_listed_is_new(self) -> None:
-        album = FakeAlbum(range(3832), stopped_at=0)
-        self.assertTrue(self.check(album, 3832, first_listed=None))
-
-    def test_short_gap_before_the_wrap_is_still_an_early_end(self) -> None:
-        # #1390 on an account whose extra counted positions return the first asset: the
-        # position after the empty one returns a new asset, so the early end is reported
-        album = FakeAlbum(range(101, 176), stopped_at=100, wraps_to_first=True, counted=183)
-        self.assertTrue(self.check(album, 183))
-        self.assertEqual([100, 101], album.asked)
+    def test_any_asset_is_more_when_nothing_was_listed(self) -> None:
+        album = FakeAlbum(range(0), stopped_at=5, wraps_to_first=True, counted=20)
+        self.assertTrue(self.check(album, 20, first_listed=None))
 
     def test_page_where_it_stopped_has_assets_now(self) -> None:
         album = FakeAlbum(range(3832), stopped_at=1500)
@@ -201,27 +197,30 @@ class ListingEndedEarlyTestCase(TestCase):
     def test_assets_at_the_end_after_an_empty_stretch(self) -> None:
         album = FakeAlbum(range(3000, 3832), stopped_at=1500)
         self.assertTrue(self.check(album, 3832))
-        self.assertEqual([1500, 1501, 3831], album.asked)
-
-    def test_next_position_is_not_asked_past_the_last(self) -> None:
-        album = FakeAlbum(range(9), stopped_at=9)
-        self.assertFalse(self.check(album, 10))
-        self.assertEqual([9, 9], album.asked)
+        self.assertEqual([1500, 3831], album.asked)
 
     def test_failed_request_counts_as_ended_early(self) -> None:
         self.assertTrue(self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20))
+        self.assertEqual(
+            ["Asking iCloud again failed: ConnectionError('no answer')"], self.messages
+        )
 
     def test_log_says_what_asking_again_returned(self) -> None:
-        # the log tells an asset found again apart from a failed request (#1562)
+        # the log tells no asset, an asset, and the first asset again apart (#1562)
         self.check(FakeAlbum(range(3000, 3832), stopped_at=1500), 3832)
-        self.assertEqual(["Asking iCloud again at position 3831 returned an asset"], self.messages)
-        self.check(FakeAlbum(range(0), stopped_at=10, error=True), 20)
         self.assertEqual(
-            ["Asking iCloud again at position 10 failed: ConnectionError('no answer')"],
+            [
+                "Asking iCloud again at position 1500 returned no asset",
+                "Asking iCloud again at position 3831 returned an asset",
+            ],
             self.messages,
         )
-        self.check(FakeAlbum(range(3817), stopped_at=3817), 3832)
+        self.check(FakeAlbum(range(176), stopped_at=176, wraps_to_first=True, counted=183), 183)
         self.assertEqual(
-            ["Asking iCloud again at positions 3817, 3818, 3831 returned no new asset"],
+            [
+                "Asking iCloud again at position 176 returned no asset",
+                "Asking iCloud again at position 182 returned the first asset again",
+                "Asking iCloud again at position 177 returned the first asset again",
+            ],
             self.messages,
         )

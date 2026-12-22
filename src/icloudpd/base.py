@@ -1567,37 +1567,45 @@ def _listing_ended_early(
 
     The listing stops at the first page without assets. iCloud's count can include assets
     that the listing never returns (#1523), so a short listing only ended early when iCloud
-    still returns a new asset where it stopped, just after that, or at the last position the
-    count expects (#1390). Asked for a position between the real end and such a count, iCloud
-    returns the first asset of the listing again (#1562), so that asset (`first_listed` is
-    its record name) is not a new one. `size` is the count minus the assets deleted during
-    the listing. Anything that fails counts as ended early."""
-    ranks = [album.offset]
-    if album.offset + 1 < size - 1:
-        # a short run of empty positions: the next one returns a new asset
-        ranks.append(album.offset + 1)
-    ranks.append(size - 1)
-    for rank in ranks:
+    still returns an asset at the position where it stopped, or at the last position the
+    count expects (#1390). `size` is the count minus the assets deleted during the listing.
+
+    On some accounts iCloud returns the first asset again (`first_listed` is its record name)
+    for every position between the real end and such a count (#1562). So the first asset at
+    the last position is no sign of more, but only if it already comes back right after the
+    stop: after an early end, that position is empty or holds an asset that wasn't listed.
+    Anything that fails counts as ended early."""
+
+    def ask(rank: int) -> str | None:
+        """Record name of the asset at exactly this position, None when there is none"""
         page = copy.copy(album)
         page.offset = rank
         page.page_size = 1
-        try:
-            asset = next(page.photos, None)
-        except Exception as error:
-            logger.debug("Asking iCloud again at position %d failed: %r", rank, error)
-            return True
+        asset = next(page.photos, None)
         if asset is None:
-            continue
-        if first_listed is not None and asset._asset_record.get("recordName") == first_listed:
-            logger.debug("Asking iCloud again at position %d returned the first asset again", rank)
-            continue
-        logger.debug("Asking iCloud again at position %d returned an asset", rank)
+            logger.debug("Asking iCloud again at position %d returned no asset", rank)
+            return None
+        name = str(asset._asset_record.get("recordName"))
+        logger.debug(
+            "Asking iCloud again at position %d returned %s",
+            rank,
+            "the first asset again" if name == first_listed else "an asset",
+        )
+        return name
+
+    stopped, last = album.offset, size - 1
+    try:
+        if ask(stopped) is not None:
+            return True
+        at_last = ask(last)
+        if at_last is None:
+            return False
+        if at_last != first_listed:
+            return True
+        return stopped + 1 < last and ask(stopped + 1) != first_listed
+    except Exception as error:
+        logger.debug("Asking iCloud again failed: %r", error)
         return True
-    logger.debug(
-        "Asking iCloud again at positions %s returned no new asset",
-        ", ".join(str(rank) for rank in ranks),
-    )
-    return False
 
 
 def _first_rank_at_or_before(
