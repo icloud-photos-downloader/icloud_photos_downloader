@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from icloudpd.mfa_provider import MFAProvider
+from icloudpd.password_provider import PasswordProvider
 from icloudpd.status import Status, StatusExchange
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import PyiCloudFailedLoginException, PyiCloudFailedMFAException
@@ -114,7 +115,11 @@ def authenticator(
 
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        notificator()
+        # Whoever just entered the password in the web UI was notified before that, and gets
+        # the form for the code in the same place
+        password_from_webui = password_sources[-1:] == [PasswordProvider.WEBUI.value]
+        if not (password_from_webui and mfa_provider == MFAProvider.WEBUI):
+            notificator()
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
         else:
