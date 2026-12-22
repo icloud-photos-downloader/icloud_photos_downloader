@@ -127,6 +127,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
     can therefore be overwritten. For new and refreshed tracked sidecars,
     icloudpd saves the fingerprint it verified against the exported XMP.
     A later edit cannot become the baseline for quarantine during that scan.
+    If a tracked XMP cannot be refreshed, icloudpd keeps its previous fingerprint
+    and continues pruning other files.
 
     A separate, full inventory is read even when downloads are limited by
     `--recent`, `--until-found`, albums or date/type filters. Hidden photos count
@@ -908,9 +910,10 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Exports additional data as XMP sidecar files (default: don't export).
 
     icloudpd writes or refreshes each sidecar as it processes the item, including
-    on filtered runs. It leaves hard-linked files, symbolic links and sidecars
-    created by other tools alone. If icloudpd cannot render the XMP, it logs a
-    warning and continues with the other items. The same rules apply to
+    on filtered runs. It updates its own XMPs in place through hard links and
+    symbolic links, so the change is visible through every link to the file.
+    It leaves sidecars created by other tools alone. If it cannot render the
+    XMP, it logs a warning and continues with the other items. The same rules apply to
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
     With [`--auto-delete`](auto-delete-parameter), an unavailable manifest still
@@ -928,7 +931,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
     With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
     the item in iCloud if rendering or writing its XMP failed or a conflict is
     already known for that path. A version change, updated metadata or a
-    deliberately preserved sidecar (including a link) does not prevent deletion.
+    deliberately preserved sidecar from another tool does not prevent deletion.
     If the same entry appears in two albums with different XMP metadata,
     icloudpd refreshes its unchanged export with the last version seen and
     skips further deletion attempts for that path during the run.
@@ -952,7 +955,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
     If that export disappears before another entry sharing its path is processed,
     the other entry remains in iCloud.
     If the connection fails during deletion and the result is uncertain, icloudpd
-    stops the current pass without retrying the request. On a subsequent run,
+    stops with exit code 1 without retrying the request. On a subsequent run,
     the remaining entry can replace that XMP with its own metadata.
 
     ```{versionadded} 1.25.0

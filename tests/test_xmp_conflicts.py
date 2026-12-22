@@ -308,12 +308,21 @@ def test_repeated_asset_rechecks_its_xmp_before_deletion(
         assert sidecar.read_bytes() == b"edited outside icloudpd"
 
 
-def test_missing_xmp_immediately_before_deletion_keeps_asset(tmp_path: Path) -> None:
+@pytest.mark.parametrize("change", ["missing", "replace-hardlink", "replace-symlink"])
+def test_missing_or_replaced_xmp_before_deletion_keeps_asset(tmp_path: Path, change: str) -> None:
+    if change != "missing":
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar-only") == 0
+        (target,) = tmp_path.rglob("*.xmp")
+        link_sidecar(target, change == "replace-symlink")
     check = SidecarTracker.can_delete
 
     def remove_before_check(tracker: SidecarTracker, paths: tuple[str, ...]) -> bool:
         (sidecar,) = (Path(path) for path in paths if path.endswith(".xmp"))
+        content = sidecar.read_bytes()
         sidecar.unlink()
+        if change != "missing":
+            # The export must still be linked, even if a replacement has the same bytes.
+            sidecar.write_bytes(content)
         return check(tracker, paths)
 
     with (
@@ -549,43 +558,78 @@ def test_foreign_sidecar_is_preserved_without_blocking_icloud_delete(
     assert (target.read_bytes(), target.stat().st_mtime_ns) == before
 
 
-@pytest.mark.parametrize("kind", ["hardlink", "foreign-hardlink", "symlink", "dangling"])
-@pytest.mark.parametrize(
-    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
-)
-def test_linked_sidecar_is_preserved_without_blocking_icloud_delete(
-    tmp_path: Path, kind: str, delete: tuple[str, ...]
-) -> None:
-    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
-    (target,) = tmp_path.rglob("*.xmp")
-    backup = target.rename(tmp_path / "backup")
-    if kind == "foreign-hardlink":
-        backup.write_bytes(backup.read_bytes().replace(b"icloudpd ", b"editor "))
-    if kind in ("symlink", "dangling"):
-        target.symlink_to(backup if kind == "symlink" else tmp_path / "missing")
-    else:
-        target.hardlink_to(backup)
-    before = backup.read_bytes(), backup.stat().st_mtime_ns, target.lstat().st_ino
-    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
-        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete) == 0
-    remove.assert_called_once()
-    assert (backup.read_bytes(), backup.stat().st_mtime_ns, target.lstat().st_ino) == before
-    if kind == "dangling":
-        assert target.is_symlink() and not target.exists()
-    else:
-        assert target.samefile(backup)
-
-
-@pytest.mark.parametrize("symlink", [False, True])
-def test_direct_writer_preserves_linked_sidecar(tmp_path: Path, symlink: bool) -> None:
-    media = str(tmp_path / "test.jpg")
-    target = Path(media + ".xmp")
-    backup = tmp_path / "backup"
-    backup.touch()
+def link_sidecar(target: Path, symlink: bool) -> Path:
+    backup = target.rename(target.with_suffix(".backup"))
     if symlink:
         target.symlink_to(backup)
     else:
         target.hardlink_to(backup)
+    return backup
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.parametrize("foreign", [False, True])
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_refresh_only_icloudpd_links_before_icloud_delete(
+    tmp_path: Path, symlink: bool, foreign: bool, delete: tuple[str, ...]
+) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    backup = link_sidecar(target, symlink)
+    if foreign:
+        backup.write_bytes(backup.read_bytes().replace(b"icloudpd ", b"editor "))
+    before = backup.read_bytes(), backup.stat().st_mtime_ns
+    inode = target.lstat().st_ino
+
+    def check_export(*_args: object) -> bool:
+        assert target.samefile(backup) and target.lstat().st_ino == inode
+        assert target.is_symlink() == symlink
+        if foreign:
+            assert (backup.read_bytes(), backup.stat().st_mtime_ns) == before
+        else:
+            assert ElementTree.parse(backup).findtext(".//{*}Rating") == "5"
+        return True
+
+    with mock.patch("icloudpd.base.delete_photo", side_effect=check_export) as remove:
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", *delete) == 0
+    remove.assert_called_once()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_failed_linked_refresh_keeps_asset_in_icloud(tmp_path: Path, symlink: bool) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    backup = link_sidecar(target, symlink)
+    with (
+        mock.patch.object(Path, "write_bytes", side_effect=PermissionError("read-only")) as write,
+        mock.patch("icloudpd.base.delete_photo") as remove,
+    ):
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", "--delete-after-download") == 0
+    remove.assert_not_called()
+    write.assert_called_once()
+    assert target.samefile(backup)
+    assert ElementTree.parse(backup).findtext(".//{*}Rating") is None
+
+
+def test_dangling_sidecar_does_not_create_its_target(tmp_path: Path) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    target.unlink()
+    target.symlink_to(tmp_path / "missing")
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", "--delete-after-download") == 0
+    remove.assert_called_once()
+    assert target.is_symlink() and not target.exists()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_direct_writer_preserves_empty_linked_sidecar(tmp_path: Path, symlink: bool) -> None:
+    media = str(tmp_path / "test.jpg")
+    target = Path(media + ".xmp")
+    target.touch()
+    backup = link_sidecar(target, symlink)
     record = shared((0,))[0]._asset_record
     assert generate_xmp_file(LOGGER, media, record, False, AssetVersionSize.ORIGINAL) is None
     assert target.samefile(backup) and backup.read_bytes() == b""
@@ -701,13 +745,11 @@ def test_local_edit_after_refresh_survives_the_end_of_the_listing(tmp_path: Path
     assert target.read_bytes() == edited
 
 
-@pytest.mark.parametrize("kind", ["linked", "other-tool", "invalid"])
+@pytest.mark.parametrize("kind", ["other-tool", "invalid"])
 def test_refresh_does_not_replace_an_unsafe_or_foreign_xmp(tmp_path: Path, kind: str) -> None:
     assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
     (target,) = tmp_path.rglob("*.xmp")
-    if kind == "linked":
-        (tmp_path / "second-name").hardlink_to(target)
-    elif kind == "other-tool":
+    if kind == "other-tool":
         target.write_bytes(target.read_bytes().replace(b"icloudpd ", b"editor "))
     else:
         target.write_bytes(b"<incomplete")
@@ -729,9 +771,15 @@ def test_filtered_sidecar_only_refreshes_the_entries_it_sees(
     assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
 
 
-def test_existing_xmp_is_refreshed_before_the_next_page(tmp_path: Path) -> None:
-    assert sync(tmp_path, shared((0,)), "--xmp-sidecar") == 0
+@pytest.mark.parametrize("kind", ["regular", "hardlink", "symlink"])
+@pytest.mark.parametrize("mode", ["--xmp-sidecar", "--xmp-sidecar-only"])
+def test_existing_xmp_is_refreshed_before_the_next_page(
+    tmp_path: Path, kind: str, mode: str
+) -> None:
+    assert sync(tmp_path, shared((0,)), mode) == 0
     (target,) = tmp_path.rglob("*.xmp")
+    if kind != "regular":
+        link_sidecar(target, kind == "symlink")
     items = shared((1, 0))
 
     def second_page() -> Iterator[PhotoAsset]:
@@ -739,7 +787,7 @@ def test_existing_xmp_is_refreshed_before_the_next_page(tmp_path: Path) -> None:
         assert ElementTree.parse(target).findtext(".//{*}Rating") is None
         yield items[1]
 
-    assert sync(tmp_path, items, "--xmp-sidecar", listing=second_page()) == 0
+    assert sync(tmp_path, items, mode, listing=second_page()) == 0
     assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
 
 
@@ -879,17 +927,42 @@ def test_prune_rejects_a_different_writer_for_a_new_sidecar(tmp_path: Path) -> N
     assert not snapshot.files
 
 
-def test_prune_keeps_previous_snapshot_on_failed_refresh(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("auto_delete", [False, True])
+def test_prune_skips_only_the_failed_sidecar(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, auto_delete: bool
 ) -> None:
-    flags = ("--xmp-sidecar", "--library", "SharedSync-test", "--prune-orphans")
-    assert sync(tmp_path, shared((1,)), *flags) == 0
+    flags = (
+        "--xmp-sidecar",
+        "--library",
+        "SharedSync-test",
+        "--prune-orphans",
+        *(("--auto-delete",) if auto_delete else ()),
+    )
+    removed = shared((2,))[0]
+    removed._master_record = dict(removed._master_record, recordName="M2")
+    removed._asset_record["fields"]["masterRef"]["value"]["recordName"] = "M2"
+    removed._asset_record["fields"]["assetDate"]["value"] += 86_400_000
+    assert sync(tmp_path, [*shared((1,)), removed], *flags) == 0
     snapshot = tmp_path / PruneSnapshot.filename
-    before = snapshot.read_bytes()
-    with mock.patch("pathlib.Path.write_bytes", side_effect=OSError("disk full")):
+    before = json.loads(snapshot.read_text())["files"]
+    key = next(path for path in before["M0"] if path.endswith(".xmp"))
+    target = tmp_path / key
+    with mock.patch("icloudpd.base.generate_xmp_file", side_effect=PermissionError("read-only")):
         assert sync(tmp_path, shared((0,)), *flags) == 0
-    assert snapshot.read_bytes() == before
-    assert "XMP write failed during the scan" in caplog.text
+    assert "Could not write XMP sidecar" in caplog.text
+    if auto_delete:
+        assert "Skipping auto-delete: active-library scan did not complete" in caplog.text
+    assert file_record(target) == before["M0"][key]
+    assert json.loads(snapshot.read_text())["files"] == {"M0": before["M0"]}
+    (batch,) = (tmp_path / PruneSnapshot.quarantine).iterdir()
+    for path, record in before["M2"].items():
+        assert not (tmp_path / path).exists()
+        assert file_record(batch / path) == record
+
+    # Once writable again the sidecar and its tracked fingerprint both advance.
+    assert sync(tmp_path, shared((0,)), *flags) == 0
+    assert file_record(target) != before["M0"][key]
+    assert json.loads(snapshot.read_text())["files"]["M0"][key] == file_record(target)
 
 
 def test_prune_rejects_an_edit_before_the_first_fingerprint(

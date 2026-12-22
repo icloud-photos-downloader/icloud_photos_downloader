@@ -62,28 +62,36 @@ class Sidecar(NamedTuple):
     record_name: str
     digest: bytes
     protected: bool = False
+    link: tuple[int, int] | None = None
 
 
-def _sidecar_stat(target: Path) -> os.stat_result | None:
+def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] | None]:
+    """Return file metadata and the identity of an existing link, if any."""
     try:
         info = target.lstat()
     except FileNotFoundError:
-        return None
-    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        return None, None
+    symlink = stat.S_ISLNK(info.st_mode)
+    link = (info.st_dev, info.st_ino) if symlink or info.st_nlink > 1 else None
+    if symlink:
+        try:
+            info = target.stat()
+        except FileNotFoundError:
+            return None, link  # Never create the destination of a dangling link.
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"unsafe XMP destination {target}")
-    return info
+    return info, link
 
 
-def _is_linked(info: os.stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or info.st_nlink > 1
-
-
-def sidecar_fingerprint(target: Path) -> FileRecord:
-    info = _sidecar_stat(target)
-    if info is None or _is_linked(info):
+def verified_fingerprint(target: Path, writer: Sidecar) -> FileRecord:
+    """Only trust the original link and the exact bytes exported in this run."""
+    info, link = _sidecar_stat(target)
+    if info is None or link != writer.link:
         raise ValueError(f"cannot verify XMP sidecar {target}")
     with target.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != writer.digest.hex():
+        raise ValueError(f"XMP changed during the scan: {target}")
     return {"size": info.st_size, "sha256": digest}
 
 
@@ -102,26 +110,9 @@ class SidecarTracker:
         self.prune = prune
         self._seen: dict[str, Sidecar] = {}
         self._conflicts: set[str] = set()
-        self._failed: set[str] = set()
+        self.failed_writes: set[str] = set()
         self._deleted_exports: set[str] = set()
         self.cleanup_owners: dict[str, set[str]] = {}
-
-    def _keep_sidecar(self, path: str, master_id: str, digest: bytes) -> bool:
-        target = Path(path + ".xmp")
-        info = _sidecar_stat(target)
-        if info is None:
-            return False
-        if _is_linked(info):
-            self.logger.debug("Keeping linked XMP sidecar %s", target)
-            return True
-
-        # Older versions and interrupted runs can leave a stale pruning fingerprint.
-        # Use it to schedule an update, never to decide whether we can refresh.
-        if self.prune is not None:
-            tracked = self.prune.tracked_sidecar(master_id, target)
-            if tracked is not None and digest.hex() != tracked["sha256"]:
-                self.cleanup_owners[path] = {master_id}
-        return False
 
     def add(
         self,
@@ -133,7 +124,7 @@ class SidecarTracker:
         keep_existing: bool = False,
     ) -> tuple[str, bytes] | None:
         """Return the original owner and bytes to install now, or None to leave the file alone."""
-        if path in self._failed:
+        if path in self.failed_writes:
             return None
         target = Path(path + ".xmp")
         try:
@@ -150,9 +141,14 @@ class SidecarTracker:
             digest = hashlib.sha256(content).digest()
             previous = self._seen.get(path)
             if previous is None:
-                protected = keep_existing or self._keep_sidecar(path, master_id, digest)
-                self._seen[path] = Sidecar(master_id, name, digest, protected)
-                return None if protected else (master_id, content)
+                info, link = (None, None) if keep_existing else _sidecar_stat(target)
+                # A stale pruning fingerprint schedules an update without blocking the export.
+                if self.prune is not None and info is not None:
+                    tracked = self.prune.tracked_sidecar(master_id, target)
+                    if tracked is not None and digest.hex() != tracked["sha256"]:
+                        self.cleanup_owners[path] = {master_id}
+                self._seen[path] = Sidecar(master_id, name, digest, keep_existing, link)
+                return None if keep_existing else (master_id, content)
 
             if not previous.protected and (
                 previous.master_id != master_id or previous.digest != digest
@@ -178,15 +174,14 @@ class SidecarTracker:
                 if name < previous.record_name:
                     self._seen[path] = previous._replace(record_name=name)
                 if not self.dry_run:
-                    info = _sidecar_stat(target)
-                    if info is None:
+                    info, link = _sidecar_stat(target)
+                    if info is None and link is None and previous.link is None:
                         # The earlier export vanished after a refused deletion or retry.
                         return previous.master_id, content
-                    if sidecar_fingerprint(target)["sha256"] != previous.digest.hex():
-                        raise ValueError("sidecar changed since this run wrote it")
+                    verified_fingerprint(target, previous)
                 return None
-            if not self.dry_run and sidecar_fingerprint(target)["sha256"] != previous.digest.hex():
-                raise ValueError("sidecar changed since this run wrote it")
+            if not self.dry_run:
+                verified_fingerprint(target, previous)
             self._seen[path] = previous._replace(record_name=name, digest=digest)
             return previous.master_id, content
         except (OSError, ValueError) as error:
@@ -195,23 +190,20 @@ class SidecarTracker:
             return None
 
     def write_failed(self, path: str) -> None:
-        self._failed.add(path)
+        self.failed_writes.add(path)
 
     def verified_writer(self, path: str) -> tuple[str, FileRecord]:
         """Return the writer and the exact fingerprint that passed verification."""
         writer = self._seen[path]
-        if path in self._failed:
+        if path in self.failed_writes:
             raise ValueError("XMP write failed during the scan")
-        verified = sidecar_fingerprint(Path(path + ".xmp"))
-        if verified["sha256"] != writer.digest.hex():
-            raise ValueError("XMP changed during the scan")
-        return writer.master_id, verified
+        return writer.master_id, verified_fingerprint(Path(path + ".xmp"), writer)
 
     def can_delete(self, paths: tuple[str, ...]) -> bool:
         """A deliberately preserved sidecar is not a failed write."""
         media = (p.removesuffix(".xmp") for p in paths if p.endswith(".xmp"))
         for path in media:
-            if path in self._conflicts or path in self._failed:
+            if path in self._conflicts or path in self.failed_writes:
                 return False
             previous = self._seen.get(path)
             if (
@@ -221,8 +213,7 @@ class SidecarTracker:
             ):
                 continue
             try:
-                if sidecar_fingerprint(Path(path + ".xmp"))["sha256"] != previous.digest.hex():
-                    raise ValueError("sidecar changed since this run wrote it")
+                verified_fingerprint(Path(path + ".xmp"), previous)
             except (OSError, ValueError) as error:
                 self.write_failed(path)
                 self.logger.warning(
@@ -256,9 +247,9 @@ def generate_xmp_file(
 ) -> bytes | None:
     """Return the exact bytes written, or None when the sidecar was left alone."""
     sidecar_path: str = download_path + ".xmp"
-    info = _sidecar_stat(Path(sidecar_path))
-    if info is not None and _is_linked(info):
-        logger.debug("Keeping linked XMP sidecar %s", sidecar_path)
+    info, link = _sidecar_stat(Path(sidecar_path))
+    if link is not None and (info is None or not info.st_size):
+        # A dangling or empty link has no writer we can identify.
         return None
 
     can_write_file: bool = True

@@ -2509,6 +2509,11 @@ def core_single_run(
                             if status_exchange.get_progress().cancel:
                                 auto_delete_complete = prune_complete = False
                                 break
+                            if path in sidecars.failed_writes:
+                                # Keep this path's previous pruning fingerprint. Auto-delete
+                                # still requires a complete ownership scan.
+                                auto_delete_complete = False
+                                continue
                             try:
                                 writer, verified = sidecars.verified_writer(path)
                                 sidecar_path = path + ".xmp"
