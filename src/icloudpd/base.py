@@ -59,7 +59,7 @@ from icloudpd.log_level import LogLevel
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from icloudpd.paths import clean_windows_filename, local_download_path, remove_unicode_chars
-from icloudpd.prune import PruneSnapshot, library_photo_ids
+from icloudpd.prune import PruneSnapshot, file_record, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, truncate_middle
@@ -1357,6 +1357,16 @@ DELETE_LIST_DATE_TOLERANCE_SECONDS = 120
 DELETE_LIST_NEAR_MATCH_BYTES = 1024
 
 
+class PathEntry(NamedTuple):
+    """A `path:` line of a `--delete-list` file: a local file looked up in the auto-delete record."""
+
+    path: str
+    line: int
+
+
+DELETE_LIST_PATH_PREFIX = "path:"
+
+
 class DeleteEntry(NamedTuple):
     """One line of a `--delete-list` file."""
 
@@ -1407,7 +1417,7 @@ def parse_delete_list_date(raw_date: str) -> float:
     return timestamp
 
 
-def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry]:
+def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry | PathEntry]:
     """Parse `FILENAME<TAB>SIZE<TAB>DATE` lines.
 
     DATE is a unix timestamp or an ISO 8601 date and time with a UTC offset. An asset only matches if its own
@@ -1415,12 +1425,21 @@ def read_delete_list(path: str, allow_undated: bool = False) -> List[DeleteEntry
     library. A line without DATE is an error unless `allow_undated` is set: it would match by name and size
     alone, which can be a different photo once the intended one is gone, and needs the whole library read.
     Every line is kept: two lines with the same name and size may be two different photos.
+    A line `path:FILE` names a local file instead, looked up in the auto-delete record (#1556).
     """
-    entries: List[DeleteEntry] = []
+    entries: List[DeleteEntry | PathEntry] = []
     with open(path, encoding="utf-8-sig") as f:
         for number, line in enumerate(f, start=1):
             line = line.rstrip("\r\n")
             if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if line.startswith(DELETE_LIST_PATH_PREFIX):
+                local = line[len(DELETE_LIST_PATH_PREFIX) :].strip()
+                if not local:
+                    raise ValueError(
+                        f"{path}:{number}: expected a file after {DELETE_LIST_PATH_PREFIX!r}"
+                    )
+                entries.append(PathEntry(local, number))
                 continue
             parts = line.split("\t")
             if len(parts) not in (2, 3) or not parts[0].strip() or not parts[1].strip().isdigit():
@@ -1624,6 +1643,58 @@ def _assets_around(
         yield asset
 
 
+def _master_creation_date(
+    library_object: PhotoLibrary, master_id: str
+) -> tuple[bool, float | None]:
+    """Whether iCloud still has this master record, and its original creation date (unix seconds).
+    One request by record name, without reading the library."""
+    url = f"{library_object.service_endpoint}/records/lookup?{urllib.parse.urlencode(library_object.params)}"
+    response = library_object.session.post(
+        url,
+        data=json.dumps({"records": [{"recordName": master_id}], "zoneID": library_object.zone_id}),
+        headers={"Content-type": "text/plain"},
+    )
+    records = response.json().get("records", [])
+    if not records or "fields" not in records[0]:
+        return False, None
+    created = records[0]["fields"].get("originalCreationDate", {}).get("value")
+    return True, created / 1000 if isinstance(created, (int, float)) else None
+
+
+def _resolve_paths(
+    entries: List[PathEntry], directory: str | None, scope: str | None
+) -> tuple[Dict[int, str], Dict[int, str]]:
+    """For each `path:` line, the master record name the auto-delete record has for that file, or why
+    there is none. Never guesses by name, size or date: a file the record can't vouch for is skipped."""
+    if not directory or scope is None:
+        return {}, {
+            entry.line: "no --directory to find the auto-delete record in" for entry in entries
+        }
+    try:
+        manifest = AutoDeleteManifest.load(Path(directory), scope)
+    except ValueError as error:
+        return {}, {entry.line: str(error) for entry in entries}
+    if not manifest.files:
+        reason = f"no auto-delete record in {directory} (--auto-delete runs write it)"
+        return {}, {entry.line: reason for entry in entries}
+    masters: Dict[int, str] = {}
+    reasons: Dict[int, str] = {}
+    for entry in entries:
+        local = Path(directory, entry.path)  # an absolute path stays absolute
+        recorded = manifest.recorded(str(local))
+        if recorded is None:
+            reasons[entry.line] = (
+                "not in the auto-delete record (downloaded without --auto-delete, or moved or renamed since)"
+            )
+        elif not local.is_file():
+            reasons[entry.line] = "the file is missing"
+        elif file_record(local) != recorded[1]:
+            reasons[entry.line] = "the file changed since the auto-delete record noted it"
+        else:
+            masters[entry.line] = recorded[0]
+    return masters, reasons
+
+
 def delete_from_list(
     logger: logging.Logger,
     library_object: PhotoLibrary,
@@ -1632,22 +1703,34 @@ def delete_from_list(
     dry_run: bool,
     filename_builder: Callable[[PhotoAsset], str],
     allow_undated: bool = False,
+    directory: str | None = None,
+    scope: str | None = None,
 ) -> int:
-    """Delete from iCloud the assets listed in a file (matched by original filename, size and date).
+    """Delete from iCloud the assets listed in a file (matched by original filename, size and date, or
+    for a `path:` line by the asset ID the auto-delete record in `directory` has for that file).
 
     Returns 0 only when every line was dealt with; entries that are not found, ambiguous or refused by iCloud
     give 1. The last log line is a summary with the counts."""
-    entries = read_delete_list(list_path, allow_undated)
-    if len(entries) == 0:
+    listed = read_delete_list(list_path, allow_undated)
+    if len(listed) == 0:
         logger.info("Delete list %s is empty", list_path)
         return 0
-    if len(entries) > max_entries:
+    if len(listed) > max_entries:
         logger.error(
             "Delete list has %d entries, more than --delete-list-max %d. Refusing to run",
-            len(entries),
+            len(listed),
             max_entries,
         )
         return 1
+    entries = [entry for entry in listed if isinstance(entry, DeleteEntry)]
+    path_entries = [entry for entry in listed if isinstance(entry, PathEntry)]
+    path_masters, path_reasons = (
+        _resolve_paths(path_entries, directory, scope) if path_entries else ({}, {})
+    )
+    wanted_masters = set(path_masters.values())
+    by_master: Dict[
+        str, Dict[str, PhotoAsset]
+    ] = {}  # assets of a path line's master, by recordName
 
     album = library_object.all
     wanted = {(entry.key, entry.size) for entry in entries}
@@ -1661,6 +1744,8 @@ def delete_from_list(
     ] = {}  # with --dry-run, assets whose name matches a line (near-match hint)
 
     def consider(asset: PhotoAsset) -> None:
+        if asset.id in wanted_masters:
+            by_master.setdefault(asset.id, {})[asset._asset_record["recordName"]] = asset
         names = _asset_names(asset)
         size = _asset_size(asset)
         if dry_run and size is not None and any(name in listed_names for name in names):
@@ -1701,13 +1786,15 @@ def delete_from_list(
         tolerance = DELETE_LIST_DATE_TOLERANCE_SECONDS
         rank_dates: Dict[int, float | None] = {}
         total: int | None = None
-        for entry in dated:
-            assert entry.timestamp is not None
-            if oldest_in_head is not None and entry.timestamp - tolerance >= oldest_in_head:
+        for dated_entry in dated:
+            assert dated_entry.timestamp is not None
+            if oldest_in_head is not None and dated_entry.timestamp - tolerance >= oldest_in_head:
                 continue  # everything near this date is in the first page already
             if total is None:
                 total = len(album)
-            for asset in _assets_around(album, total, entry.timestamp, rank_dates, low=len(head)):
+            for asset in _assets_around(
+                album, total, dated_entry.timestamp, rank_dates, low=len(head)
+            ):
                 consider(asset)
         missing = [
             entry
@@ -1724,6 +1811,25 @@ def delete_from_list(
                 for asset in seen.values()
             )
         ]
+
+    path_missing: List[PathEntry] = []  # path lines whose asset the search by date did not find
+    if path_masters:
+        path_total = len(album)
+        path_ranks: Dict[int, float | None] = {}
+        for path_entry in path_entries:
+            master = path_masters.get(path_entry.line)
+            if master is None:
+                continue
+            exists, created = _master_creation_date(library_object, master)
+            if not exists:
+                path_reasons[path_entry.line] = "no longer in iCloud"
+                del path_masters[path_entry.line]
+                continue
+            if created is not None:
+                for asset in _assets_around(album, path_total, created, path_ranks):
+                    consider(asset)
+            if master not in by_master:
+                path_missing.append(path_entry)
 
     read_everything = False
     if len(dated) < len(entries):
@@ -1752,6 +1858,14 @@ def delete_from_list(
             suffixed[0].name,
         )
         read_everything = True
+    elif path_missing:
+        logger.warning(
+            "%d path entries not found near their date (first: line %d, %s), reading the whole iCloud library",
+            len(path_missing),
+            path_missing[0].line,
+            path_missing[0].path,
+        )
+        read_everything = True
     if read_everything:
         for scanned, asset in enumerate(album, start=1):
             consider(asset)
@@ -1760,22 +1874,32 @@ def delete_from_list(
 
     deleted = not_found = failed = ambiguous = 0
     requested: Dict[str, int] = {}  # asset id -> the line that asked for it
-    for entry in entries:
-        found = [asset for asset in seen.values() if _entry_matches(entry, asset)]
-        possible_damaged = [
-            asset
-            for asset in unsized.values()
-            if entry.key in _asset_names(asset, entry.size)
-            and (_entry_date_matches(entry, asset) or not asset.has_asset_date)
-        ]
-        described = f"{entry.name} {entry.size}" + (
-            " taken "
-            + datetime.datetime.fromtimestamp(entry.timestamp, datetime.UTC).isoformat(
-                timespec="seconds"
+    for entry in listed:
+        if isinstance(entry, PathEntry):
+            described = DELETE_LIST_PATH_PREFIX + entry.path
+            reason = path_reasons.get(entry.line)
+            if reason is not None:
+                logger.warning("Not found (line %d): %s: %s", entry.line, described, reason)
+                not_found += 1
+                continue
+            found = list(by_master.get(path_masters[entry.line], {}).values())
+            possible_damaged: List[PhotoAsset] = []
+        else:
+            found = [asset for asset in seen.values() if _entry_matches(entry, asset)]
+            possible_damaged = [
+                asset
+                for asset in unsized.values()
+                if entry.key in _asset_names(asset, entry.size)
+                and (_entry_date_matches(entry, asset) or not asset.has_asset_date)
+            ]
+            described = f"{entry.name} {entry.size}" + (
+                " taken "
+                + datetime.datetime.fromtimestamp(entry.timestamp, datetime.UTC).isoformat(
+                    timespec="seconds"
+                )
+                if entry.timestamp is not None
+                else ""
             )
-            if entry.timestamp is not None
-            else ""
-        )
         if len(found) == 1 and not possible_damaged:
             asset = found[0]
             record_id = asset._asset_record["recordName"]
@@ -1805,7 +1929,7 @@ def delete_from_list(
         elif len(found) == 0 and not possible_damaged:
             logger.warning("Not found in iCloud (line %d): %s", entry.line, described)
             not_found += 1
-            if dry_run:
+            if dry_run and isinstance(entry, DeleteEntry):
                 _log_near_matches(logger, entry, named.values())
         else:
             if possible_damaged:
@@ -1955,6 +2079,8 @@ def core_single_run(
                             build_filename_cleaner(user_config.keep_unicode_in_filenames),
                         ),
                         user_config.delete_list_allow_undated,
+                        user_config.directory,
+                        download_scope(global_config, user_config, library_object),
                     )
 
                 if user_config.list_albums:

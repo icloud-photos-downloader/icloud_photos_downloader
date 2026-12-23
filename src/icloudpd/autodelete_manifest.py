@@ -465,6 +465,17 @@ class AutoDeleteManifest:
         if not paths:
             self.forget(asset_id)
 
+    def recorded(self, filename: str) -> tuple[str, FileRecord] | None:
+        """The asset ID and fingerprint recorded for a local file, or None if it isn't in the record."""
+        try:
+            relative = self._relative(filename)
+        except ValueError:
+            return None
+        for asset_id, records in self.files.items():
+            if relative in records:
+                return asset_id, records[relative]
+        return None
+
     def _relative(self, filename: str) -> str:
         absolute = Path(os.path.abspath(filename))
         for root, resolved in sorted(self._roots.items(), key=lambda item: -len(item[0].parts)):

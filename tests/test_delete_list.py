@@ -2,6 +2,7 @@ import base64
 import contextlib
 import datetime
 import io
+import json
 import os
 import pathlib
 import tempfile
@@ -11,15 +12,27 @@ from unittest import TestCase, mock
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from icloudpd.base import (
+    DeleteEntry,
+    PathEntry,
     _assets_around,
     _first_rank_at_or_before,
+    _master_creation_date,
     delete_from_list,
     read_delete_list,
 )
 from icloudpd.cli import cli, parse
+from icloudpd.prune import file_record
 from pyicloud_ipd.exceptions import PyiCloudAPIResponseException
 from pyicloud_ipd.file_match import FileMatchPolicy
 from pyicloud_ipd.services.photos import PhotoAsset, apply_file_match_policy
+
+
+def read_names(path: str, allow_undated: bool = False) -> List[DeleteEntry]:
+    """read_delete_list for a list without path: lines."""
+    entries = read_delete_list(path, allow_undated)
+    assert all(isinstance(entry, DeleteEntry) for entry in entries)
+    return [entry for entry in entries if isinstance(entry, DeleteEntry)]
+
 
 UTC = datetime.UTC
 BASE = datetime.datetime(2026, 1, 1, tzinfo=UTC)
@@ -98,7 +111,7 @@ class ReadDeleteListTestCase(TestCase):
         path = write_list(
             "# comment\n\nimg_1.heic\t100\t1700000000\nIMG_2.HEIC\t200\t2026-01-02T03:04:05+00:00\nIMG_3.HEIC\t300\n"
         )
-        entries = read_delete_list(path, allow_undated=True)
+        entries = read_names(path, allow_undated=True)
         self.assertEqual(
             [(e.name, e.size, e.timestamp, e.line) for e in entries],
             [
@@ -116,7 +129,7 @@ class ReadDeleteListTestCase(TestCase):
 
     def test_keeps_lines_with_the_same_name_and_size(self) -> None:
         # two photos can share name and size; none of the lines may overwrite another
-        entries = read_delete_list(
+        entries = read_names(
             write_list("IMG_1.HEIC\t100\t1700000010\nIMG_1.HEIC\t100\t1700003000\n")
         )
         self.assertEqual(
@@ -152,7 +165,7 @@ class ReadDeleteListTestCase(TestCase):
                 read_delete_list(write_list(f"IMG_1.HEIC\t100\t{raw}\n"))
 
     def test_accepts_dates_with_an_offset_or_z(self) -> None:
-        entries = read_delete_list(
+        entries = read_names(
             write_list("A.HEIC\t1\t2024-01-31T14:05:09Z\nB.HEIC\t2\t2024-01-31T15:05:09+01:00\n")
         )
         self.assertEqual(entries[0].timestamp, entries[1].timestamp)
@@ -162,13 +175,13 @@ class ReadDeleteListTestCase(TestCase):
         with self.assertRaises(ValueError) as caught:
             read_delete_list(path)
         self.assertIn("--delete-list-allow-undated", str(caught.exception))
-        self.assertIsNone(read_delete_list(path, allow_undated=True)[0].timestamp)
+        self.assertIsNone(read_names(path, allow_undated=True)[0].timestamp)
 
     def test_a_byte_order_mark_is_ignored(self) -> None:
         handle, path = tempfile.mkstemp(suffix=".txt")
         with os.fdopen(handle, "wb") as f:
             f.write(b"\xef\xbb\xbfIMG_1.HEIC\t100\t1700000000\n")
-        self.assertEqual(read_delete_list(path)[0].name, "IMG_1.HEIC")
+        self.assertEqual(read_names(path)[0].name, "IMG_1.HEIC")
 
 
 class DateSearchTestCase(TestCase):
@@ -883,3 +896,180 @@ class DeleteListValidationTestCase(TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("--delete-list-max", message)
+
+    def test_path_lines_need_a_directory(self) -> None:
+        code, message = self.run_cli(content="path:2026/01/IMG_1.HEIC\n")
+        self.assertEqual(code, 2)
+        self.assertIn("--directory", message)
+        self.assertEqual(self.run_cli("--directory", "/tmp", content="path:IMG_1.HEIC\n")[0], 0)
+
+
+SCOPE = '{"account": "a@b.c"}'
+
+
+class PathLinesTestCase(TestCase):
+    """`path:` lines: the auto-delete record says which asset a local file is (#1556)."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.mkdtemp()
+        self.files: dict[str, dict[str, Any]] = {}
+
+    def downloaded(self, relative: str, master: str, content: bytes = b"photo") -> None:
+        """A file an --auto-delete run downloaded and recorded for this master."""
+        local = pathlib.Path(self.directory, relative)
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(content)
+        # the record keeps the operating system's separators, as AutoDeleteManifest._relative writes them
+        self.files.setdefault(master, {})[str(pathlib.Path(relative))] = file_record(local)
+
+    def write_record(self, scope: str = SCOPE) -> None:
+        manifest = {
+            "version": 2,
+            "scope": scope,
+            "files": self.files,
+            "generation": 1,
+            "previous_active_ids": sorted(self.files),
+            "absent_since": {},
+            "protected_ids": [],
+            "pending_deletions": [],
+        }
+        pathlib.Path(self.directory, ".icloudpd-autodelete.json").write_text(json.dumps(manifest))
+
+    def run_paths(
+        self, library: FakeLibrary, content: str, dates: dict[str, float | None]
+    ) -> tuple[int, mock.Mock, mock.Mock]:
+        """`dates`: master -> its originalCreationDate in iCloud (None: no date); absent: gone."""
+        logger = mock.Mock()
+        with (
+            mock.patch("icloudpd.base.delete_photo") as real,
+            mock.patch("icloudpd.base.delete_photo_dry_run"),
+            mock.patch(
+                "icloudpd.base._master_creation_date",
+                side_effect=lambda _library, master: (master in dates, dates.get(master)),
+            ),
+        ):
+            status = delete_from_list(
+                logger,
+                library,  # type: ignore[arg-type]
+                write_list(content),
+                50,
+                False,
+                lambda asset: asset.filename,
+                False,
+                self.directory,
+                SCOPE,
+            )
+        return status, real, logger
+
+    def warnings(self, logger: mock.Mock) -> str:
+        return "\n".join(str(call.args) for call in logger.warning.call_args_list)
+
+    def test_reads_path_lines(self) -> None:
+        entries = read_delete_list(
+            write_list("path:2026/01/IMG_1.HEIC\nIMG_2.HEIC\t100\t1700000000\n")
+        )
+        self.assertEqual(entries[0], PathEntry("2026/01/IMG_1.HEIC", 1))
+        self.assertIsInstance(entries[1], DeleteEntry)
+        with self.assertRaises(ValueError):
+            read_delete_list(write_list("path:\n"))
+
+    def test_deletes_the_recorded_asset_whatever_its_name_and_size(self) -> None:
+        # the local file was renamed and changed size on download; only the record ties it to id250
+        self.downloaded("2026/IMG_0250-edited.JPG", "id250")
+        self.write_record()
+        library = make_library(500)
+        status, real, _ = self.run_paths(
+            library, "path:2026/IMG_0250-edited.JPG\n", {"id250": unix(250)}
+        )
+        self.assertEqual(status, 0)
+        real.assert_called_once()
+        self.assertEqual(real.call_args.args[2].id, "id250")
+        self.assertLess(library.all.requests, 30)  # found by its date, not by reading everything
+
+    def test_a_file_the_record_cannot_vouch_for_is_skipped(self) -> None:
+        self.downloaded("kept.JPG", "id10")
+        self.downloaded("changed.JPG", "id11")
+        self.downloaded("missing.JPG", "id12")
+        self.write_record()
+        pathlib.Path(self.directory, "changed.JPG").write_bytes(b"edited")
+        pathlib.Path(self.directory, "missing.JPG").unlink()
+        pathlib.Path(self.directory, "never-recorded.JPG").write_bytes(b"photo")
+        content = "path:changed.JPG\npath:missing.JPG\npath:never-recorded.JPG\n"
+        status, real, logger = self.run_paths(
+            make_library(50), content, {m: unix(int(m[2:])) for m in ("id10", "id11", "id12")}
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        said = self.warnings(logger)
+        self.assertIn("changed since", said)
+        self.assertIn("missing", said)
+        self.assertIn("not in the auto-delete record", said)
+        self.assertEqual(logger.info.call_args_list[-1].args[1:], ("deleted", 0, 3, 0, 0))
+
+    def test_no_record_or_a_record_of_another_configuration_deletes_nothing(self) -> None:
+        self.downloaded("a.JPG", "id10")
+        for scope, expected in (
+            (None, "no auto-delete record"),
+            ('{"other": 1}', "another account"),
+        ):
+            with self.subTest(scope=scope):
+                if scope is not None:
+                    self.write_record(scope)
+                status, real, logger = self.run_paths(
+                    make_library(50), "path:a.JPG\n", {"id10": unix(10)}
+                )
+                self.assertEqual(status, 1)
+                real.assert_not_called()
+                self.assertIn(expected, self.warnings(logger))
+
+    def test_an_asset_gone_from_icloud_is_not_found_without_reading_the_library(self) -> None:
+        self.downloaded("a.JPG", "id10")
+        self.write_record()
+        library = make_library(500)
+        status, real, logger = self.run_paths(library, "path:a.JPG\n", {})
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertIn("no longer in iCloud", self.warnings(logger))
+        self.assertEqual(library.all.requests, 0)
+
+    def test_an_asset_away_from_its_date_is_found_by_reading_the_whole_library(self) -> None:
+        self.downloaded("a.JPG", "id10")
+        self.write_record()
+        # iCloud says the photo was taken at +400 h, but the library lists it at +10 h
+        status, real, _ = self.run_paths(make_library(500), "path:a.JPG\n", {"id10": unix(400)})
+        self.assertEqual(status, 0)
+        self.assertEqual(real.call_args.args[2].id, "id10")
+
+    def test_two_assets_sharing_the_master_are_ambiguous(self) -> None:
+        self.downloaded("a.JPG", "shared")
+        self.write_record()
+        date = BASE + datetime.timedelta(hours=1)
+        first, second = FakeAsset("shared", "A.JPG", 1, date), FakeAsset("shared", "A.JPG", 1, date)
+        first._asset_record["recordName"], second._asset_record["recordName"] = "asset1", "asset2"
+        status, real, logger = self.run_paths(
+            FakeLibrary(FakeAlbum([first, second])), "path:a.JPG\n", {"shared": date.timestamp()}
+        )
+        self.assertEqual(status, 1)
+        real.assert_not_called()
+        self.assertIn("Ambiguous", self.warnings(logger))
+
+    def test_master_creation_date_reads_the_lookup_answer(self) -> None:
+        # shapes of a real records/lookup answer: a found master, and one iCloud no longer has
+        found = {
+            "records": [
+                {
+                    "recordName": "m",
+                    "recordType": "CPLMaster",
+                    "fields": {"originalCreationDate": {"value": 1700000000123}},
+                }
+            ]
+        }
+        gone = {"records": [{"recordName": "m", "serverErrorCode": "NOT_FOUND"}]}
+        for answer, expected in ((found, (True, 1700000000.123)), (gone, (False, None))):
+            with self.subTest(answer=answer):
+                library = mock.Mock(
+                    service_endpoint="https://x", params={}, zone_id={"zoneName": "PrimarySync"}
+                )
+                library.session.post.return_value.json.return_value = answer
+                self.assertEqual(_master_creation_date(library, "m"), expected)
+                self.assertIn("/records/lookup?", library.session.post.call_args.args[0])
