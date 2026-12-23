@@ -15,6 +15,7 @@ import foundation
 from foundation.core import chain_from_iterable, compose, map_, partial_1_1, skip
 from foundation.string_utils import lower
 from icloudpd.base import (
+    PathEntry,
     ensure_tzinfo,
     offset_to_datetime,
     read_delete_list,
@@ -739,6 +740,11 @@ def delete_list_error(global_ns: GlobalConfig, user_nses: Sequence[UserConfig]) 
             entries = read_delete_list(str(user_ns.delete_list), user_ns.delete_list_allow_undated)
         except (OSError, ValueError) as error:
             return f"Cannot use --delete-list: {error}"
+        if not user_ns.directory and any(isinstance(entry, PathEntry) for entry in entries):
+            return (
+                "--delete-list has path: lines, which need --directory (the folder whose "
+                "auto-delete record says which file is which photo)"
+            )
         if len(entries) > user_ns.delete_list_max:
             return (
                 f"Delete list has {len(entries)} entries, more than --delete-list-max "
