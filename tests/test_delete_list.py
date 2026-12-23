@@ -919,7 +919,8 @@ class PathLinesTestCase(TestCase):
         local = pathlib.Path(self.directory, relative)
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_bytes(content)
-        self.files.setdefault(master, {})[relative] = file_record(local)
+        # the record keeps the operating system's separators, as AutoDeleteManifest._relative writes them
+        self.files.setdefault(master, {})[str(pathlib.Path(relative))] = file_record(local)
 
     def write_record(self, scope: str = SCOPE) -> None:
         manifest = {
