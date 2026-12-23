@@ -237,6 +237,20 @@ class AutoDeleteManifest:
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
 
+    def record_shared_sidecar(self, writer: str, path: str, owners: set[str]) -> None:
+        """Share only the verified writer's fingerprint, never a new baseline from disk."""
+        relative = self._relative(path)
+        if (
+            not relative.endswith(".xmp")
+            or writer not in owners
+            or not owners.issubset(self.active_ids)
+            or not self.matches_file(writer, path)
+        ):
+            raise ValueError("unverified shared XMP sidecar")
+        for owner in owners:
+            self.files.setdefault(owner, {})[relative] = self.files[writer][relative]
+        self.invalidate_ownership()
+
     def _recover_sidecars(self) -> None:
         if self._xmp_log.is_symlink():
             raise ValueError("XMP recovery log must not be a symbolic link")
@@ -312,8 +326,7 @@ class AutoDeleteManifest:
             self.files.setdefault(asset_id, {})[relative] = record
             self.invalidate_ownership()
 
-        write(write_content)
-        return True
+        return write(write_content) is not None
 
     def invalidate_ownership(self) -> None:
         """Rebuild live file identities for a new cleanup pass or new tracked paths."""

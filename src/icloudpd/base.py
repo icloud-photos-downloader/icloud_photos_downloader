@@ -63,7 +63,7 @@ from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, truncate_middle
-from icloudpd.xmp_sidecar import generate_xmp_file
+from icloudpd.xmp_sidecar import SidecarTracker, generate_xmp_file
 from pyicloud_ipd.asset_version import add_suffix_to_filename, calculate_version_filename
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
@@ -898,6 +898,8 @@ class Downloader(typing.Protocol):
         /,
         *,
         auto_delete_manifest: AutoDeleteManifest | None = None,
+        sidecars: SidecarTracker | None = None,
+        planned_download_sizes: dict[str, int] | None = None,
     ) -> DownloadResult: ...
 
 
@@ -929,8 +931,22 @@ def download_builder(
     video_directory: str | None = None,
     auto_delete_manifest: AutoDeleteManifest | None = None,
     auto_delete_requested: bool = False,
+    sidecars: SidecarTracker | None = None,
+    planned_download_sizes: dict[str, int] | None = None,
 ) -> DownloadResult:
     """Download files, or inspect their selected paths without writing or fetching media."""
+
+    def exists_in_run(path: str) -> bool:
+        return os.path.isfile(path) or (
+            not inspect_only
+            and planned_download_sizes is not None
+            and path in planned_download_sizes
+        )
+
+    def size_in_run(path: str) -> int:
+        if planned_download_sizes is not None and path in planned_download_sizes:
+            return planned_download_sizes[path]
+        return os.stat(path).st_size
 
     try:
         created_date = photo.created.astimezone(get_localzone())
@@ -1055,13 +1071,13 @@ def download_builder(
                 expected_paths.append(add_size_suffix(download_path, version.size))
 
         original_download_path = None
-        file_exists = os.path.isfile(download_path)
+        file_exists = exists_in_run(download_path)
         if not file_exists and download_size == AssetVersionSize.ORIGINAL:
             # Deprecation - We used to download files like IMG_1234-original.jpg,
             # so we need to check for these.
             # Now we match the behavior of iCloud for Windows: IMG_1234.jpg
             original_download_path = add_suffix_to_filename("-original", download_path)
-            file_exists = os.path.isfile(original_download_path)
+            file_exists = exists_in_run(original_download_path)
 
         if file_exists:
             # With --xmp-sidecar-only nothing is downloaded, so a local copy of a different
@@ -1071,10 +1087,14 @@ def download_builder(
                 and not xmp_sidecar_only
             ):
                 # for later: this crashes if download-size medium is specified
-                file_size = os.stat(original_download_path or download_path).st_size
+                file_size = size_in_run(original_download_path or download_path)
                 photo_size = version.size
                 if file_size != photo_size and not (
                     set_exif_datetime
+                    and (
+                        planned_download_sizes is None
+                        or (original_download_path or download_path) not in planned_download_sizes
+                    )
                     and exif_datetime.has_own_exif_date(
                         logger,
                         original_download_path or download_path,
@@ -1086,7 +1106,7 @@ def download_builder(
                     download_path = add_size_suffix(download_path, photo_size)
                     original_download_path = None
                     logger.debug("%s deduplicated", truncate_middle(download_path, 96))
-                    file_exists = os.path.isfile(download_path)
+                    file_exists = exists_in_run(download_path)
             if file_exists:
                 found_existing = True
                 logger.debug("%s already exists", truncate_middle(download_path, 96))
@@ -1122,6 +1142,8 @@ def download_builder(
                 present = present and download_result
 
                 if download_result:
+                    if dry_run and planned_download_sizes is not None:
+                        planned_download_sizes[download_path] = version.size
                     from foundation.core import compose
                     from foundation.string_utils import endswith, lower
 
@@ -1155,28 +1177,47 @@ def download_builder(
                     os.makedirs(download_dir, exist_ok=True)
                 sidecar_path = download_path + ".xmp"
                 sidecar_existed = os.path.lexists(sidecar_path)
-                write_sidecar = partial(
-                    generate_xmp_file,
-                    logger,
-                    download_path,
-                    photo._asset_record,
-                    dry_run,
-                    download_size,
+                # With no manifest auto-delete may only replace a file written in this run.
+                keep_existing = (
+                    auto_delete_requested and auto_delete_manifest is None and sidecar_existed
                 )
-                if auto_delete_manifest is not None and not dry_run:
-                    try:
-                        if not auto_delete_manifest.rewrite_sidecar(
-                            photo.id, sidecar_path, write_sidecar
-                        ):
-                            logger.info("Keeping locally modified XMP sidecar %s", sidecar_path)
-                    except (OSError, ValueError) as error:
-                        logger.warning("Could not verify XMP sidecar %s: %s", sidecar_path, error)
-                elif not auto_delete_requested or not sidecar_existed or dry_run:
-                    # A filtered run can still create sidecars. Rewriting an
-                    # existing one requires its recorded fingerprint.
-                    write_sidecar()
-                if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
-                    created_paths.append(sidecar_path)
+                content: dict[str, Any] | bytes
+                if sidecars is not None:
+                    update = sidecars.add(
+                        download_path,
+                        photo.id,
+                        photo._asset_record,
+                        download_size,
+                        keep_existing=keep_existing,
+                    )
+                    if update is None:
+                        continue
+                    owner, content = update
+                elif keep_existing:
+                    continue
+                else:
+                    owner, content = photo.id, photo._asset_record
+                write_sidecar = partial(
+                    generate_xmp_file, logger, download_path, content, dry_run, download_size
+                )
+                try:
+                    if auto_delete_manifest is not None and not dry_run:
+                        written = auto_delete_manifest.rewrite_sidecar(
+                            owner, sidecar_path, write_sidecar
+                        )
+                        if not written:
+                            logger.info("Keeping existing XMP sidecar %s", sidecar_path)
+                    else:
+                        written = write_sidecar() is not None
+                except (OSError, ValueError) as error:
+                    if sidecars is not None:
+                        sidecars.write_failed(download_path)
+                    logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
+                else:
+                    if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
+                        created_paths.append(sidecar_path)
+                    elif not dry_run and not written and sidecars is not None:
+                        sidecars.preserve(download_path)
 
     # Also download the live photo if present
     if not skip_live_photos and not xmp_sidecar_only:
@@ -1219,19 +1260,19 @@ def download_builder(
                 if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
                     expected_paths.append(add_size_suffix(lp_download_path, version.size))
 
-            lp_file_exists = os.path.isfile(lp_download_path)
+            lp_file_exists = exists_in_run(lp_download_path)
 
             if only_print_filenames:
                 if (
                     lp_file_exists
                     and file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX
                 ):
-                    lp_file_size = os.stat(lp_download_path).st_size
+                    lp_file_size = size_in_run(lp_download_path)
                     lp_photo_size = version.size
                     if lp_file_size != lp_photo_size:
                         lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                         logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
-                        lp_file_exists = os.path.isfile(lp_download_path)
+                        lp_file_exists = exists_in_run(lp_download_path)
                 if lp_file_exists:
                     found_existing = True
                 else:
@@ -1241,12 +1282,12 @@ def download_builder(
             else:
                 if lp_file_exists:
                     if file_match_policy == FileMatchPolicy.NAME_SIZE_DEDUP_WITH_SUFFIX:
-                        lp_file_size = os.stat(lp_download_path).st_size
+                        lp_file_size = size_in_run(lp_download_path)
                         lp_photo_size = version.size
                         if lp_file_size != lp_photo_size:
                             lp_download_path = add_size_suffix(lp_download_path, lp_photo_size)
                             logger.debug("%s deduplicated", truncate_middle(lp_download_path, 96))
-                            lp_file_exists = os.path.isfile(lp_download_path)
+                            lp_file_exists = exists_in_run(lp_download_path)
                     if lp_file_exists:
                         found_existing = True
                         logger.debug("%s already exists", truncate_middle(lp_download_path, 96))
@@ -1269,6 +1310,8 @@ def download_builder(
                     downloaded_any = downloaded_any or download_result
                     present = present and download_result
                     if download_result:
+                        if dry_run and planned_download_sizes is not None:
+                            planned_download_sizes[lp_download_path] = version.size
                         logger.info("Downloaded %s", truncated_path)
                         if not dry_run:
                             created_paths.append(lp_download_path)
@@ -1902,6 +1945,14 @@ def core_single_run(
         or not sys.stdout.isatty()
     )
     listing_incomplete = False
+    # Keep deletion protections across immediate retries. Each cleanup attempt
+    # starts a fresh scan with its own manifest or snapshot.
+    deleting_from_icloud = (
+        user_config.delete_after_download or user_config.keep_icloud_recent_days is not None
+    )
+    deleted_records: set[str] = set()
+    sidecars: SidecarTracker | None = None
+    planned_download_sizes: dict[str, int] = {}
     while True:  # retry loop (not watch - only for immediate retries)
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
@@ -2031,6 +2082,15 @@ def core_single_run(
                                 logger.debug("Orphan-pruning setup failed", exc_info=True)
                     prune_complete = True
 
+                    if (
+                        user_config.xmp_sidecar
+                        and not global_config.only_print_filenames
+                        and (sidecars is None or not deleting_from_icloud)
+                    ):
+                        sidecars = SidecarTracker(
+                            logger, dry_run=user_config.dry_run, prune=prune_snapshot
+                        )
+
                     if user_config.skip_photos or user_config.skip_videos:
                         photo_video_phrase = "photos" if user_config.skip_videos else "videos"
                     else:
@@ -2146,6 +2206,14 @@ def core_single_run(
                         download_photo = partial(
                             downloader, icloud, auto_delete_manifest=auto_delete_manifest
                         )
+                        if sidecars is not None:
+                            download_photo = partial(
+                                download_photo,
+                                sidecars=sidecars,
+                                planned_download_sizes=planned_download_sizes
+                                if user_config.dry_run
+                                else None,
+                            )
 
                         for item in photos_bar:
                             try:
@@ -2186,6 +2254,12 @@ def core_single_run(
                                                 path
                                                 for path in download_result.expected_paths
                                                 if os.path.isfile(path)
+                                                and not (
+                                                    sidecars is not None
+                                                    and path.endswith(".xmp")
+                                                    and path.removesuffix(".xmp")
+                                                    in sidecars.cleanup_owners
+                                                )
                                             ],
                                         )
                                     except (OSError, ValueError, KeyError) as error:
@@ -2197,7 +2271,11 @@ def core_single_run(
                                         prune_complete = False
                                     try:
                                         prune_snapshot.record(
-                                            item.id, download_result.created_paths
+                                            item.id,
+                                            download_result.created_paths,
+                                            verify_sidecar=sidecars.verified_writer
+                                            if sidecars is not None
+                                            else None,
                                         )
                                     except Exception as error:
                                         logger.warning("Skipping orphan pruning: %s", error)
@@ -2282,6 +2360,16 @@ def core_single_run(
                                             ),
                                         )
 
+                                if should_delete and sidecars is not None:
+                                    if not sidecars.can_delete(download_result.expected_paths):
+                                        logger.warning(
+                                            "Keeping %s in iCloud: XMP write failed or metadata conflicts",
+                                            item.calculate_filename(),
+                                        )
+                                        should_delete = False
+                                    elif item._asset_record["recordName"] in deleted_records:
+                                        # A stale page can still list an already deleted record.
+                                        should_delete = False
                                 if should_delete:
                                     # Create filename cleaner and builder for delete operations
                                     filename_cleaner_for_delete = build_filename_cleaner(
@@ -2298,16 +2386,28 @@ def core_single_run(
                                             filename_builder_for_delete,
                                         )
                                     else:
-                                        deleted = delete_photo(
-                                            logger,
-                                            library_object,
-                                            item,
-                                            filename_builder_for_delete,
-                                        )
+                                        try:
+                                            deleted = delete_photo(
+                                                logger,
+                                                library_object,
+                                                item,
+                                                filename_builder_for_delete,
+                                            )
+                                        except (RequestException, PyiCloudConnectionErrorException):
+                                            if sidecars is None:
+                                                raise
+                                            # Apple may have applied the change before the response failed.
+                                            logger.error(
+                                                "Cannot confirm iCloud deletion of %s. Stopping without retrying.",
+                                                item.calculate_filename(),
+                                            )
+                                            return 1
 
-                                    # retrier(delete_local, error_handler)
-                                    # a dry run deletes nothing, so the next page still starts after this asset
+                                    # A dry run leaves the album offset unchanged.
                                     if deleted and not user_config.dry_run:
+                                        if sidecars is not None:
+                                            deleted_records.add(item._asset_record["recordName"])
+                                            sidecars.protect_deleted(download_result.expected_paths)
                                         photo_album.increment_offset(-1)
                                         deleted_in_album += 1
 
@@ -2435,6 +2535,39 @@ def core_single_run(
                                 logger.info(message)
                             status_exchange.get_progress().photos_last_message = message
                         status_exchange.get_progress().reset()
+
+                    if (
+                        sidecars is not None
+                        and not user_config.dry_run
+                        and (auto_delete_manifest is not None or prune_snapshot is not None)
+                    ):
+                        # A later, lower record name can change the bytes written earlier.
+                        # Attribute the final fingerprint to every owner of that path.
+                        for path, owners in sidecars.cleanup_owners.items():
+                            if status_exchange.get_progress().cancel:
+                                auto_delete_complete = prune_complete = False
+                                break
+                            if path in sidecars.failed_writes:
+                                # Keep this path's previous pruning fingerprint. Auto-delete
+                                # still requires a complete ownership scan.
+                                auto_delete_complete = False
+                                continue
+                            try:
+                                writer, verified = sidecars.verified_writer(path)
+                                sidecar_path = path + ".xmp"
+                                if auto_delete_manifest is not None and auto_delete_complete:
+                                    auto_delete_manifest.record_shared_sidecar(
+                                        writer, sidecar_path, owners
+                                    )
+                                if prune_snapshot is not None and prune_complete:
+                                    prune_snapshot.record_shared_sidecar(
+                                        writer, Path(sidecar_path), owners, verified
+                                    )
+                            except (OSError, ValueError) as error:
+                                logger.warning(
+                                    "Skipping cleanup: cannot track XMP sidecar: %s", error
+                                )
+                                auto_delete_complete = prune_complete = False
 
                     if prune_snapshot is not None:
                         if prune_complete:

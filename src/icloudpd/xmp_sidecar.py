@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
 import plistlib
+import stat
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, TypeVar
 from xml.etree import ElementTree
 
 from foundation import version_info
 from pyicloud_ipd.version_size import AssetVersionSize
+
+if TYPE_CHECKING:
+    from icloudpd.prune import FileRecord, PruneSnapshot
 
 exif_tool = None
 
@@ -36,18 +41,219 @@ class XMPMetadata(NamedTuple):
     Rating: int | None
 
 
+def metadata_for_version(record: dict[str, Any], size: AssetVersionSize) -> XMPMetadata:
+    metadata = build_metadata(record)
+    if size == AssetVersionSize.ADJUSTED:
+        # The adjusted image is already upright. Applying the edit again rotates it twice.
+        return metadata._replace(Orientation=None)
+    return metadata
+
+
+def render_xmp(record: dict[str, Any], size: AssetVersionSize) -> bytes:
+    """Compare the exported XML, including version-specific normalization."""
+    content: bytes = ElementTree.tostring(
+        generate_xml(metadata_for_version(record, size)), encoding="utf-8", xml_declaration=True
+    )
+    return content
+
+
+class Sidecar(NamedTuple):
+    master_id: str
+    record_name: str
+    digest: bytes
+    protected: bool = False
+    link: tuple[int, int] | None = None
+
+
+def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] | None]:
+    """Return file metadata and the identity of an existing link, if any."""
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return None, None
+    symlink = stat.S_ISLNK(info.st_mode)
+    link = (info.st_dev, info.st_ino) if symlink or info.st_nlink > 1 else None
+    if symlink:
+        try:
+            info = target.stat()
+        except FileNotFoundError:
+            return None, link  # Never create the destination of a dangling link.
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"unsafe XMP destination {target}")
+    return info, link
+
+
+def verified_fingerprint(target: Path, writer: Sidecar) -> FileRecord:
+    """Only trust the original link and the exact bytes exported in this run."""
+    info, link = _sidecar_stat(target)
+    if info is None or link != writer.link:
+        raise ValueError(f"cannot verify XMP sidecar {target}")
+    with target.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != writer.digest.hex():
+        raise ValueError(f"XMP changed during the scan: {target}")
+    return {"size": info.st_size, "sha256": digest}
+
+
+class SidecarTracker:
+    """Select the lowest asset record name seen for each output path in this run."""
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        dry_run: bool,
+        *,
+        prune: PruneSnapshot | None = None,
+    ) -> None:
+        self.logger = logger
+        self.dry_run = dry_run
+        self.prune = prune
+        self._seen: dict[str, Sidecar] = {}
+        self._conflicts: set[str] = set()
+        self.failed_writes: set[str] = set()
+        self._deleted_exports: set[str] = set()
+        self.cleanup_owners: dict[str, set[str]] = {}
+
+    def add(
+        self,
+        path: str,
+        master_id: str,
+        record: dict[str, Any],
+        size: AssetVersionSize,
+        *,
+        keep_existing: bool = False,
+    ) -> tuple[str, bytes] | None:
+        """Return the original owner and bytes to install now, or None to leave the file alone."""
+        if path in self.failed_writes:
+            return None
+        target = Path(path + ".xmp")
+        try:
+            content = render_xmp(record, size)
+        except Exception as error:
+            self.write_failed(path)
+            self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
+            return None
+
+        try:
+            name = record.get("recordName")
+            if not isinstance(name, str) or not name:
+                raise ValueError("missing asset record name")
+            digest = hashlib.sha256(content).digest()
+            previous = self._seen.get(path)
+            if previous is None:
+                info, link = (None, None) if keep_existing else _sidecar_stat(target)
+                # A stale pruning fingerprint schedules an update without blocking the export.
+                if self.prune is not None and info is not None:
+                    tracked = self.prune.tracked_sidecar(master_id, target)
+                    if tracked is not None and digest.hex() != tracked["sha256"]:
+                        self.cleanup_owners[path] = {master_id}
+                self._seen[path] = Sidecar(master_id, name, digest, keep_existing, link)
+                return None if keep_existing else (master_id, content)
+
+            if not previous.protected and (
+                previous.master_id != master_id or previous.digest != digest
+            ):
+                self.cleanup_owners.setdefault(path, {previous.master_id}).add(master_id)
+            if previous.digest != digest and path not in self._conflicts:
+                self._conflicts.add(path)
+                if previous.record_name == name:
+                    # Two albums can list different revisions of the same asset.
+                    # Refresh an unchanged export, but defer deletion until a stable run.
+                    self.logger.warning("XMP metadata changed during this run for %s", target)
+                elif previous.protected:
+                    self.logger.warning("Conflicting XMP metadata: keeping existing %s", target)
+                else:
+                    self.logger.warning(
+                        "Conflicting XMP metadata for %s: using the lowest asset record name",
+                        target,
+                    )
+            if previous.protected or previous.record_name < name:
+                return None
+            if previous.digest == digest:
+                # The lowest name still wins when an identical export must be restored.
+                if name < previous.record_name:
+                    self._seen[path] = previous._replace(record_name=name)
+                if not self.dry_run:
+                    info, link = _sidecar_stat(target)
+                    if info is None and link is None and previous.link is None:
+                        # The earlier export vanished after a refused deletion or retry.
+                        return previous.master_id, content
+                    verified_fingerprint(target, previous)
+                return None
+            if not self.dry_run:
+                verified_fingerprint(target, previous)
+            self._seen[path] = previous._replace(record_name=name, digest=digest)
+            return previous.master_id, content
+        except (OSError, ValueError) as error:
+            self.write_failed(path)
+            self.logger.warning("Could not prepare XMP sidecar %s: %s", target, error)
+            return None
+
+    def write_failed(self, path: str) -> None:
+        self.failed_writes.add(path)
+
+    def verified_writer(self, path: str) -> tuple[str, FileRecord]:
+        """Return the writer and the exact fingerprint that passed verification."""
+        writer = self._seen[path]
+        if path in self.failed_writes:
+            raise ValueError("XMP write failed during the scan")
+        return writer.master_id, verified_fingerprint(Path(path + ".xmp"), writer)
+
+    def can_delete(self, paths: tuple[str, ...]) -> bool:
+        """A deliberately preserved sidecar is not a failed write."""
+        media = (p.removesuffix(".xmp") for p in paths if p.endswith(".xmp"))
+        for path in media:
+            if path in self._conflicts or path in self.failed_writes:
+                return False
+            previous = self._seen.get(path)
+            if (
+                previous is None
+                or self.dry_run
+                or (previous.protected and path not in self._deleted_exports)
+            ):
+                continue
+            try:
+                verified_fingerprint(Path(path + ".xmp"), previous)
+            except (OSError, ValueError) as error:
+                self.write_failed(path)
+                self.logger.warning(
+                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", path, error
+                )
+                return False
+        return True
+
+    def preserve(self, path: str) -> None:
+        """A skipped write must not be mistaken for an icloudpd-owned refresh."""
+        self._seen[path] = self._seen[path]._replace(protected=True)
+        self.cleanup_owners.pop(path, None)
+
+    def protect_deleted(self, paths: tuple[str, ...]) -> None:
+        """A later entry must not replace the only metadata left for a deleted item."""
+        for path in paths:
+            if path.endswith(".xmp"):
+                media = path.removesuffix(".xmp")
+                if not self._seen[media].protected:
+                    self._deleted_exports.add(media)
+                self.preserve(media)
+
+
 def generate_xmp_file(
     logger: logging.Logger,
     download_path: str,
-    asset_record: dict[str, Any],
+    asset_record: dict[str, Any] | bytes,
     dry_run: bool,
     version_size: AssetVersionSize,
     write_content: Callable[[bytes], None] | None = None,
 ) -> bytes | None:
     """Return the exact bytes written, or None when the sidecar was left alone."""
     sidecar_path: str = download_path + ".xmp"
+    info, link = _sidecar_stat(Path(sidecar_path))
+    if link is not None and (info is None or not info.st_size):
+        # A dangling or empty link has no writer we can identify.
+        return None
+
     can_write_file: bool = True
-    if os.path.exists(sidecar_path) and os.path.getsize(sidecar_path) != 0:
+    if info is not None and info.st_size != 0:
         can_write_file = False
         try:
             root = ElementTree.parse(sidecar_path).getroot()
@@ -75,28 +281,24 @@ def generate_xmp_file(
     #                 asset_record["fields"][k]['decoded'] = base64.b64decode(asset_record['fields'][k]['value']).decode("utf-8")
     # json.dump(asset_record["fields"],         open(download_path + ".ar.json", "w"),         indent=4,        default=str,        sort_keys=True)
 
-    if can_write_file:
-        # a sidecar is extra metadata: failing to write one must not stop the download run
+    if not can_write_file or dry_run:
+        return None
+
+    if isinstance(asset_record, bytes):
+        content = asset_record
+    else:
         try:
-            xmp_metadata: XMPMetadata = build_metadata(asset_record)
-            if version_size == AssetVersionSize.ADJUSTED:
-                # the orientation is read from the edit data, and the adjusted file is already
-                # rendered upright: repeating it makes viewers rotate the photo a second time
-                xmp_metadata = xmp_metadata._replace(Orientation=None)
-            xml_doc: ElementTree.Element = generate_xml(xmp_metadata)
-            if not dry_run:
-                # Write the XML to the file
-                content: bytes = ElementTree.tostring(
-                    xml_doc, encoding="utf-8", xml_declaration=True
-                )
-                if write_content is None:
-                    Path(sidecar_path).write_bytes(content)
-                else:
-                    write_content(content)
-                return content
-        except Exception as e:
-            logger.warning(f"Could not write XMP sidecar {sidecar_path}: {e}")
-    return None
+            content = render_xmp(asset_record, version_size)
+        except Exception as error:
+            logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
+            return None
+
+    # Let the caller distinguish an actual I/O failure from a preserved sidecar.
+    if write_content is None:
+        Path(sidecar_path).write_bytes(content)
+    else:
+        write_content(content)
+    return content
 
 
 T = TypeVar("T")
