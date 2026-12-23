@@ -284,7 +284,7 @@ class AutoDeleteManifest:
         os.fsync(log.fileno())
 
     def rewrite_sidecar(
-        self, asset_id: str, path: str, write: Callable[[Callable[[bytes], None]], bytes | None]
+        self, asset_id: str, path: str, write: Callable[[Callable[[bytes], bool]], bytes | None]
     ) -> bool:
         """Authorize only the previous fingerprint and exact bytes produced by the writer."""
         relative = self._relative(path)
@@ -294,7 +294,7 @@ class AutoDeleteManifest:
         if expected is not None and exists and not self.matches_file(asset_id, path):
             return False
 
-        def write_content(content: bytes) -> None:
+        def write_content(content: bytes) -> bool:
             record: FileRecord = {
                 "size": len(content),
                 "sha256": hashlib.sha256(content).hexdigest(),
@@ -303,7 +303,8 @@ class AutoDeleteManifest:
                 target.write_bytes(content)
             elif not exists or expected != record:
                 if exists and target.stat().st_nlink > 1:
-                    raise ValueError("keeping a hard-linked XMP sidecar")
+                    # Replacing the file would split the links. Keep the old fingerprint.
+                    return False
                 # Persist the writer's intended digest before replacing the file.
                 # A restart accepts either the old contents or this exact result.
                 if self.has_previous_generation:
@@ -325,6 +326,7 @@ class AutoDeleteManifest:
                     Path(temporary).unlink(missing_ok=True)
             self.files.setdefault(asset_id, {})[relative] = record
             self.invalidate_ownership()
+            return True
 
         return write(write_content) is not None
 

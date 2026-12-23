@@ -761,6 +761,62 @@ def test_unreadable_state_or_file_disables_cleanup_without_stopping_downloads(
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
 
 
+@pytest.mark.parametrize("change", ["upgrade", "favorite"])
+def test_tracked_hard_link_does_not_block_auto_delete_during_pruning(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture, change: str
+) -> None:
+    removed = photo("removed", "removed.JPG")
+    kept = photo("kept", "kept.JPG")
+    orphan = photo("orphan", "orphan.JPG")
+    current = library(removed)
+    current.library_type = "shared"
+    current.zone_id = {"zoneName": "SharedSync-test"}
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--skip-live-photos")
+    # Only auto-delete tracks the first asset. Pruning tracks the next two.
+    assert run(tmp_path, current, flags) == 0
+    cleanup = (*flags, "--prune-orphans")
+    current.all = album(removed, kept, orphan)
+    assert run(tmp_path, current, cleanup) == 0
+    root = tmp_path / "data"
+    target = root / "2018/07/12/kept.JPG.xmp"
+    key = str(target.relative_to(root))
+    backup = tmp_path / "backup.xmp"
+    backup.hardlink_to(target)
+    before = file_record(target)
+    modified = target.stat().st_mtime_ns
+    snapshot = root / PruneSnapshot.filename
+
+    current.all = album(kept)
+    current.recently_deleted = album(removed)
+    if change == "favorite":
+        kept._asset_record["fields"]["isFavorite"] = {"type": "INT64", "value": 1}
+    with (
+        mock.patch("icloudpd.xmp_sidecar.version_info", version_info._replace(version="999.0"))
+        if change == "upgrade"
+        else nullcontext()
+    ):
+        for generation in (3, 4):
+            assert run(tmp_path, current, cleanup) == 0
+            state = json.loads(manifest_path(tmp_path).read_text())
+            assert state["generation"] == generation
+            assert state["files"]["kept"][key] == before
+            assert json.loads(snapshot.read_text())["files"]["kept"][key] == before
+            assert target.samefile(backup) and file_record(target) == before
+            assert target.stat().st_mtime_ns == modified
+            assert (target.parent / "removed.JPG").exists() == (generation == 3)
+            assert (target.parent / "removed.JPG.xmp").exists() == (generation == 3)
+        assert "Could not write XMP sidecar" not in caplog.text
+        assert "Skipping auto-delete: active-library scan did not complete" not in caplog.text
+        assert len(list((root / PruneSnapshot.quarantine).rglob("orphan.JPG.xmp"))) == 1
+
+        # A later run can refresh the original once the backup no longer shares it.
+        backup.unlink()
+        assert run(tmp_path, current, cleanup) == 0
+        assert file_record(target) != before
+        for path in (manifest_path(tmp_path), snapshot):
+            assert json.loads(path.read_text())["files"]["kept"][key] == file_record(target)
+
+
 def test_pruning_and_autodelete_keep_independent_states_and_existing_prune_behavior(
     tmp_path: Path,
     media_writer: mock.MagicMock,

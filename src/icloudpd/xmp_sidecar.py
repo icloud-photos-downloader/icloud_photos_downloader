@@ -243,7 +243,7 @@ def generate_xmp_file(
     asset_record: dict[str, Any] | bytes,
     dry_run: bool,
     version_size: AssetVersionSize,
-    write_content: Callable[[bytes], None] | None = None,
+    write_content: Callable[[bytes], bool] | None = None,
 ) -> bytes | None:
     """Return the bytes written or None for a skipped write. Fail on unreadable XMPs."""
     sidecar_path: str = download_path + ".xmp"
@@ -289,8 +289,8 @@ def generate_xmp_file(
     # Let the caller distinguish an actual I/O failure from a preserved sidecar.
     if write_content is None:
         Path(sidecar_path).write_bytes(content)
-    else:
-        write_content(content)
+    elif not write_content(content):
+        return None
     return content
 
 

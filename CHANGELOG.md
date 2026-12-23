@@ -10,6 +10,7 @@
 - fix: when XMP metadata conflicts at one path, warn once and use the lowest asset record name seen. With `--xmp-sidecar`, skip iCloud deletion on an XMP failure or known conflict and exit with code 1 if the connection fails during deletion [#1569](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1569)
 - fix: with more than one `--album`, "Downloading N ..." in the log, the progress bar and the web UI count the photos of the current album; they used the total of all albums for each one, so the progress stopped before 100 % and started again
 - fix: `--username=me@example.com` and `-ume@example.com` start a user configuration like `--username me@example.com` does; the first one was refused as "unrecognized arguments", and a later one replaced the user before it instead of adding another
+- fix: with `--xmp-sidecar`, keep items in iCloud when an XMP is unreadable or a link points to an empty or missing file. Preserving a tracked hard-linked XMP no longer stops `--auto-delete` when used with `--prune-orphans`
 
 ## 1.36.2 (2026-12-12)
 

@@ -917,12 +917,16 @@ code 2 without doing anything. The rejected combinations are listed with each op
     the other items. The same rules apply to
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
-    With [`--auto-delete`](auto-delete-parameter), icloudpd refuses to replace
-    a tracked hard-linked XMP when its metadata changes. A symbolic link
-    makes the path unsafe and can cause icloudpd to skip local deletion for
-    the run. An unavailable manifest prevents changes to existing sidecars.
-    Refreshing an untracked sidecar does not enroll it in
-    [`--prune-orphans`](prune-orphans-parameter).
+    With [`--auto-delete`](auto-delete-parameter), icloudpd preserves a tracked
+    hard-linked XMP even when its metadata changes. If you also use
+    [`--prune-orphans`](prune-orphans-parameter), both checks keep their previous
+    fingerprints and continue processing other files. Once the extra links are
+    gone, icloudpd can refresh the XMP if it still matches the manifest.
+
+    A symbolic link makes the path unsafe for `--auto-delete` and can cause
+    icloudpd to skip local deletion for the run. An unavailable manifest
+    prevents changes to existing sidecars. Refreshing an untracked sidecar
+    does not enroll it in `--prune-orphans`.
 
     Two Photos entries can share one original and the same sidecar path, even with
     `--file-match-policy name-id7`. If their exported metadata differs, icloudpd
