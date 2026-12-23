@@ -329,6 +329,7 @@ def test_incomplete_runs_never_delete_or_advance(
             exchange.get_progress().cancel = True
 
         current.recently_deleted.__iter__.side_effect = cancel_deleted
+    # asking again finds more, so a short Recently Deleted listing was interrupted
     with mock.patch("icloudpd.base._listing_ended_early", return_value=True):
         assert run(tmp_path, current, exchange=exchange) == (1 if failure == "partial" else 0)
     assert manifest_path(tmp_path).read_bytes() == before
@@ -351,6 +352,38 @@ def test_count_with_items_icloud_does_not_list_never_deletes(
     assert manifest_path(tmp_path).read_bytes() == before
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
     assert "--auto-delete skipped for this run" in caplog.text
+
+
+def test_download_asks_again_with_the_first_listed_item(
+    tmp_path: Path, media_writer: mock.MagicMock
+) -> None:
+    current = library(photo("first"), photo("second", "second.JPG"))
+    current.all.__len__.return_value = 3
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False) as ended_early:
+        assert run(tmp_path, current) == 0
+    assert ended_early.call_args.args[1:] == (current.all, 3, "first")
+
+
+def test_recently_deleted_counting_items_it_never_lists_still_deletes(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """iCloud counts 2 items in Recently Deleted but lists 1, and asking again where it stopped
+    returns nothing new (#1562): the listed item's files are deleted"""
+    removed, kept = photo("removed"), photo("kept", "kept.JPG")
+    assert run(tmp_path, library(removed, kept)) == 0
+    assert run(tmp_path, library(kept, deleted=(removed,))) == 0
+    current = library(kept, deleted=(removed,))
+    current.recently_deleted.__len__.return_value = 2
+    with mock.patch("icloudpd.base._listing_ended_early", return_value=False) as ended_early:
+        assert run(tmp_path, current) == 0
+    assert not (tmp_path / "data/2018/07/12/photo.JPG").exists()
+    assert (tmp_path / "data/2018/07/12/kept.JPG").exists()
+    assert "counts 2 items in Recently Deleted but lists 1" in caplog.text
+    # asked with the Recently Deleted album, its count and the first asset it listed
+    album, size, first_listed = ended_early.call_args.args[1:]
+    assert album is current.recently_deleted
+    assert size == 2
+    assert first_listed == "removed"
 
 
 @pytest.mark.parametrize("failure", ["download", "force-size", "missing-original"])
