@@ -910,15 +910,19 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Exports additional data as XMP sidecar files (default: don't export).
 
     icloudpd writes or refreshes each sidecar as it processes the item, including
-    on filtered runs. It updates its own XMPs in place through hard links and
-    symbolic links, so the change is visible through every link to the file.
-    It leaves sidecars created by other tools alone. If it cannot render the
-    XMP, it logs a warning and continues with the other items. The same rules apply to
+    on filtered runs. By default it updates its own XMPs in place through hard
+    links and symbolic links, so the change is visible through every link to
+    the file. It leaves sidecars created by other tools alone. If icloudpd
+    cannot read, render or write an XMP, it logs a warning and continues with
+    the other items. The same rules apply to
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
-    With [`--auto-delete`](auto-delete-parameter), an unavailable manifest still
-    prevents changes to existing sidecars. Refreshing an untracked sidecar does
-    not enroll it in [`--prune-orphans`](prune-orphans-parameter).
+    With [`--auto-delete`](auto-delete-parameter), icloudpd refuses to replace
+    a tracked hard-linked XMP when its metadata changes. A symbolic link
+    makes the path unsafe and can cause icloudpd to skip local deletion for
+    the run. An unavailable manifest prevents changes to existing sidecars.
+    Refreshing an untracked sidecar does not enroll it in
+    [`--prune-orphans`](prune-orphans-parameter).
 
     Two Photos entries can share one original and the same sidecar path, even with
     `--file-match-policy name-id7`. If their exported metadata differs, icloudpd
@@ -929,9 +933,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
     metadata from a full run.
 
     With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
-    the item in iCloud if rendering or writing its XMP failed or a conflict is
-    already known for that path. A version change, updated metadata or a
-    deliberately preserved sidecar from another tool does not prevent deletion.
+    the item in iCloud if reading, rendering or writing its XMP failed or a
+    conflict is already known for that path. An unreadable XML file or a link
+    to an empty or missing file stays untouched and blocks deletion on each
+    run, including simulated deletion with `--dry-run`. An empty ordinary file
+    can be filled and verified before deletion. A version change, updated
+    metadata or a readable sidecar from another tool does not prevent deletion.
     If the same entry appears in two albums with different XMP metadata,
     icloudpd refreshes its unchanged export with the last version seen and
     skips further deletion attempts for that path during the run.

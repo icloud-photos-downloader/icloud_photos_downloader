@@ -245,29 +245,22 @@ def generate_xmp_file(
     version_size: AssetVersionSize,
     write_content: Callable[[bytes], None] | None = None,
 ) -> bytes | None:
-    """Return the exact bytes written, or None when the sidecar was left alone."""
+    """Return the bytes written or None for a skipped write. Fail on unreadable XMPs."""
     sidecar_path: str = download_path + ".xmp"
     info, link = _sidecar_stat(Path(sidecar_path))
     if link is not None and (info is None or not info.st_size):
-        # A dangling or empty link has no writer we can identify.
-        return None
+        raise ValueError("linked XMP sidecar has a missing or empty target")
 
-    can_write_file: bool = True
     if info is not None and info.st_size != 0:
-        can_write_file = False
         try:
             root = ElementTree.parse(sidecar_path).getroot()
-            xmptk_value = root.attrib.get("{adobe:ns:meta/}xmptk")
-            from foundation.string_utils import startswith
-
-            starts_with_icloudpd = startswith("icloudpd")
-
-            if not xmptk_value or not starts_with_icloudpd(xmptk_value):
-                logger.info(f"Not overwriting XMP file {sidecar_path} created by {xmptk_value}")
-            else:
-                can_write_file = True
-        except ElementTree.ParseError as e:
-            logger.info(f"Not overwriting XMP file {sidecar_path} due to parser error: {e}")
+        except (ElementTree.ParseError, LookupError) as error:
+            # A previous write may have stopped partway through. Keep the asset in iCloud.
+            raise ValueError(f"cannot parse existing XMP: {error}") from error
+        xmptk_value = root.attrib.get("{adobe:ns:meta/}xmptk")
+        if not xmptk_value or not xmptk_value.startswith("icloudpd"):
+            logger.info(f"Not overwriting XMP file {sidecar_path} created by {xmptk_value}")
+            return None
 
     # decode asset record fields
     # for k in asset_record['fields']:
@@ -281,7 +274,7 @@ def generate_xmp_file(
     #                 asset_record["fields"][k]['decoded'] = base64.b64decode(asset_record['fields'][k]['value']).decode("utf-8")
     # json.dump(asset_record["fields"],         open(download_path + ".ar.json", "w"),         indent=4,        default=str,        sort_keys=True)
 
-    if not can_write_file or dry_run:
+    if dry_run:
         return None
 
     if isinstance(asset_record, bytes):

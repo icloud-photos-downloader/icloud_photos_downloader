@@ -613,15 +613,78 @@ def test_failed_linked_refresh_keeps_asset_in_icloud(tmp_path: Path, symlink: bo
     assert ElementTree.parse(backup).findtext(".//{*}Rating") is None
 
 
-def test_dangling_sidecar_does_not_create_its_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["regular", "hardlink", "symlink"])
+@pytest.mark.parametrize("cut", [0, 40])
+def test_interrupted_xmp_refresh_before_next_icloud_delete(
+    tmp_path: Path, kind: str, cut: int
+) -> None:
+    assert sync(tmp_path, shared((1,)), "--xmp-sidecar") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    backup = link_sidecar(target, kind == "symlink") if kind != "regular" else None
+    inode = target.lstat().st_ino
+    write = Path.write_bytes
+
+    def interrupt(path: Path, content: bytes) -> int:
+        assert path == target
+        write(path, content[:cut])
+        raise OSError("disk full")
+
+    flags = ("--xmp-sidecar", "--keep-icloud-recent-days", "30")
+    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
+        with mock.patch.object(Path, "write_bytes", interrupt):
+            assert sync(tmp_path, shared((0,)), *flags) == 0
+        remove.assert_not_called()
+        damaged = target.read_bytes()
+        assert len(damaged) == cut
+        assert sync(tmp_path, shared((0,)), *flags) == 0
+    if cut == 0 and backup is None:
+        # An empty ordinary file can be filled and verified on the next run.
+        remove.assert_called_once()
+        assert ElementTree.parse(target).findtext(".//{*}Rating") == "5"
+    else:
+        remove.assert_not_called()
+        assert target.read_bytes() == damaged
+        assert target.lstat().st_ino == inode
+        if backup is not None:
+            assert target.samefile(backup)
+
+
+@pytest.mark.parametrize("kind", ["dangling", "empty-link", "truncated", "unknown-encoding"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
+)
+def test_unusable_sidecar_blocks_only_its_icloud_delete(
+    tmp_path: Path, kind: str, dry_run: bool, delete: tuple[str, ...]
+) -> None:
     assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
     (target,) = tmp_path.rglob("*.xmp")
-    target.unlink()
-    target.symlink_to(tmp_path / "missing")
-    with mock.patch("icloudpd.base.delete_photo", return_value=True) as remove:
-        assert sync(tmp_path, shared((0,)), "--xmp-sidecar", "--delete-after-download") == 0
-    remove.assert_called_once()
-    assert target.is_symlink() and not target.exists()
+    if kind == "dangling":
+        target.unlink()
+        target.symlink_to(tmp_path / "missing")
+    elif kind == "empty-link":
+        link_sidecar(target, True).write_bytes(b"")
+    elif kind == "truncated":
+        target.write_bytes(target.read_bytes()[:40])
+    else:
+        target.write_bytes(b'<?xml version="1.0" encoding="unknown-charset"?><x/>')
+    before = target.read_bytes() if target.exists() else None
+    items = shared((0, 1))
+    items[1]._asset_record["fields"]["assetDate"]["value"] += 86_400_000
+    flags = ("--dry-run",) if dry_run else ()
+    with (
+        mock.patch("icloudpd.base.delete_photo", return_value=True) as remove,
+        mock.patch("icloudpd.base.delete_photo_dry_run", return_value=True) as preview,
+    ):
+        assert sync(tmp_path, items, "--xmp-sidecar", *delete, *flags) == 0
+    expected, unused = (preview, remove) if dry_run else (remove, preview)
+    unused.assert_not_called()
+    expected.assert_called_once()
+    assert expected.call_args.args[2] is items[1]
+    if before is None:
+        assert target.is_symlink() and not target.exists()
+    else:
+        assert target.read_bytes() == before
 
 
 @pytest.mark.parametrize("symlink", [False, True])
@@ -631,7 +694,8 @@ def test_direct_writer_preserves_empty_linked_sidecar(tmp_path: Path, symlink: b
     target.touch()
     backup = link_sidecar(target, symlink)
     record = shared((0,))[0]._asset_record
-    assert generate_xmp_file(LOGGER, media, record, False, AssetVersionSize.ORIGINAL) is None
+    with pytest.raises(ValueError, match="linked XMP"):
+        generate_xmp_file(LOGGER, media, record, False, AssetVersionSize.ORIGINAL)
     assert target.samefile(backup) and backup.read_bytes() == b""
 
 
