@@ -5,7 +5,7 @@ import os
 from typing import Callable
 
 from icloudpd.autodelete_manifest import AutoDeleteManifest
-from pyicloud_ipd.services.photos import PhotoLibrary
+from pyicloud_ipd.services.photos import PhotoAlbum, PhotoLibrary
 
 
 def delete_file(logger: logging.Logger, path: str) -> bool:
@@ -26,8 +26,12 @@ def autodelete_photos(
     manifest: AutoDeleteManifest,
     *,
     cancelled: Callable[[], bool] | None = None,
+    listing_ended_early: Callable[[PhotoAlbum, int, str | None], bool] | None = None,
 ) -> None:
-    """Process unchanged, uniquely owned files after two complete absence observations."""
+    """Process unchanged, uniquely owned files after two complete absence observations.
+
+    `listing_ended_early(album, count, first_listed)` asks iCloud again where a short Recently
+    Deleted listing stopped; without it, a short listing is refused."""
     manifest.validate_generation()
     if not manifest.has_previous_generation:
         logger.info("Skipping auto-delete: no previous complete active-library generation")
@@ -48,15 +52,39 @@ def autodelete_photos(
             "incomplete or changing Recently Deleted listing: iCloud counted "
             f"{expected_count} items before listing it and {count_after} after"
         )
-    if len(recently_deleted) != expected_count:
+    if len(recently_deleted) > expected_count:
         raise ValueError(
             f"incomplete or changing Recently Deleted listing: iCloud counts {expected_count} "
             f"items but listed {len(recently_deleted)}"
         )
-    if len(record_names) != expected_count:
+    if len(record_names) != len(recently_deleted):
         raise ValueError(
-            f"incomplete or changing Recently Deleted listing: iCloud listed {expected_count} "
-            f"items but only {len(record_names)} different ones"
+            "incomplete or changing Recently Deleted listing: iCloud listed "
+            f"{len(recently_deleted)} items but only {len(record_names)} different ones"
+        )
+    if len(recently_deleted) < expected_count:
+        # iCloud's count can include items it never lists (#1523, #1562). Only listed items
+        # are matched to local files, so those only mean fewer deletions. When asking again
+        # shows that more items follow, or fails, the listing was interrupted and is refused
+        first_listed = recently_deleted[0]._asset_record["recordName"] if recently_deleted else None
+        if listing_ended_early is None or listing_ended_early(album, expected_count, first_listed):
+            raise ValueError(
+                "incomplete or changing Recently Deleted listing: iCloud counts "
+                f"{expected_count} items but listed {len(recently_deleted)}, and the listing "
+                "may have ended early"
+            )
+        # Asking again takes time, in which a photo can be restored: its file must stay
+        count_after = len(album)
+        if count_after != expected_count:
+            raise ValueError(
+                "incomplete or changing Recently Deleted listing: iCloud counted "
+                f"{expected_count} items before asking again and {count_after} after"
+            )
+        logger.warning(
+            "iCloud counts %d items in Recently Deleted but lists %d; files of the items it "
+            "doesn't list are not deleted",
+            expected_count,
+            len(recently_deleted),
         )
     if cancelled is not None and cancelled():
         raise ValueError("auto-delete was cancelled")

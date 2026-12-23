@@ -6,6 +6,7 @@
 - feature: with `--dry-run`, a `--delete-list` line for a JPEG that is not found but is slightly larger than a photo with the same name and date names that photo and its size in iCloud, as a hint to check (it may be the same photo changed by `--set-exif-datetime`, or a different one); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - fix: `--delete-list` matches files named with their size as suffix by `--file-match-policy name-size-dedup-with-suffix` (`IMG_0001-123456.JPG`), only when the suffix is the asset's own size [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - chore: with `--log-level debug`, a listing that ends early now logs what iCloud returned on the page where it stopped (record types) and whether asking again found an asset or failed [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
+- fix: `--auto-delete` now also runs when iCloud counts more items in Recently Deleted than it lists, unless asking again shows that the listing may have ended early; files of items iCloud doesn't list are kept. On accounts where iCloud returns the first item again for positions after the last one, a download no longer fails with "the listing ended early", but warns that the counts don't match and exits with code 0 [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 
 ## 1.36.2 (2026-12-12)
 
