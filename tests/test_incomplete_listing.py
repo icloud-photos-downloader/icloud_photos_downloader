@@ -186,6 +186,14 @@ class ListingEndedEarlyTestCase(TestCase):
         self.assertTrue(self.check(album, 103))
         self.assertEqual([100, 102, 101], album.asked)
 
+    def test_changing_answers_with_one_too_many_counted_are_more(self) -> None:
+        # 176 listed, 177 counted: both questions are about position 176, which is empty the
+        # first time and returns the first asset the second time
+        album = FakeAlbum(range(176), stopped_at=176)
+        answers = iter([[], [FakeAsset(0)]])
+        with mock.patch.object(FakeAlbum, "photos", property(lambda page: iter(next(answers)))):
+            self.assertTrue(self.check(album, 177))
+
     def test_first_asset_where_the_listing_stopped_is_more(self) -> None:
         # that position was empty during the listing, so iCloud's answers changed
         album = FakeAlbum(range(10), stopped_at=11, wraps_to_first=True, counted=20)

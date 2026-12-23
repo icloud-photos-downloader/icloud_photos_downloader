@@ -73,6 +73,13 @@ def autodelete_photos(
                 f"{expected_count} items but listed {len(recently_deleted)}, and the listing "
                 "may have ended early"
             )
+        # Asking again takes time, in which a photo can be restored: its file must stay
+        count_after = len(album)
+        if count_after != expected_count:
+            raise ValueError(
+                "incomplete or changing Recently Deleted listing: iCloud counted "
+                f"{expected_count} items before asking again and {count_after} after"
+            )
         logger.warning(
             "iCloud counts %d items in Recently Deleted but lists %d; files of the items it "
             "doesn't list are not deleted",

@@ -1605,7 +1605,9 @@ def _listing_ended_early(
         at_last = ask(last)
         if at_last is None:
             return False
-        if at_last != first_listed:
+        if at_last != first_listed or last == stopped:
+            # with one item too many counted both questions are about the same position, and
+            # it was empty just now: answers that change are no proof of the end
             return True
         return stopped + 1 < last and ask(stopped + 1) != first_listed
     except Exception:
