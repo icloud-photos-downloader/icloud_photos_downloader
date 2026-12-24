@@ -567,6 +567,55 @@ def link_sidecar(target: Path, symlink: bool) -> Path:
     return backup
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("change", ["truncated", "removed", "empty", "dangling", "valid-edit"])
+def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change: str) -> None:
+    item = shared((1,))[0]
+    assert sync(tmp_path, [item], "--xmp-sidecar-only") == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    foreign = target.read_bytes().replace(b"icloudpd ", b"editor ")
+    target.write_bytes(foreign)
+    if change in ("empty", "dangling"):
+        peer = link_sidecar(target, change == "dangling")
+    current = library(item)
+    current.albums = {"First": album(item), "Second": album(item)}
+    flags: tuple[str, ...] = (
+        "--xmp-sidecar",
+        "--keep-icloud-recent-days",
+        "1",
+        "--album",
+        "First",
+        "--album",
+        "Second",
+    )
+    if dry_run:
+        flags += ("--dry-run",)
+
+    def refuse_first_attempt(*_args: object) -> bool:
+        if remove.call_count == 1:
+            if change == "removed":
+                target.unlink()
+            elif change == "dangling":
+                peer.unlink()
+            elif change == "empty":
+                peer.write_bytes(b"")
+            elif change == "truncated":
+                target.write_bytes(foreign[:40])
+            else:
+                target.write_bytes(foreign + b"\n<!-- local edit -->")
+            return False
+        return True
+
+    method = "delete_photo_dry_run" if dry_run else "delete_photo"
+    with mock.patch(f"icloudpd.base.{method}", side_effect=refuse_first_attempt) as remove:
+        assert sync(tmp_path, [item], *flags, current=current) == 0
+    if change == "valid-edit":
+        assert remove.call_count == 2
+        assert target.read_bytes() == foreign + b"\n<!-- local edit -->"
+    else:
+        remove.assert_called_once()
+
+
 @pytest.mark.parametrize("symlink", [False, True])
 @pytest.mark.parametrize("foreign", [False, True])
 @pytest.mark.parametrize(
@@ -1185,11 +1234,68 @@ def test_filtered_auto_delete_and_later_unambiguous_run(tmp_path: Path) -> None:
     assert ElementTree.parse(target).findtext(".//{*}Rating") is None
 
 
-@pytest.mark.parametrize("cleanup", ["--auto-delete", "--prune-orphans"])
-def test_distinct_masters_are_both_tracked(tmp_path: Path, cleanup: str) -> None:
+def distinct_masters() -> list[PhotoAsset]:
     items = shared((1, 0))
     items[0]._master_record = dict(items[0]._master_record, recordName="M1")
     items[0]._asset_record["fields"]["masterRef"]["value"]["recordName"] = "M1"
+    return items
+
+
+@pytest.mark.parametrize("first", ["original", "new", "new-only"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_new_master_inherits_tracked_hardlink_without_refresh(
+    tmp_path: Path, first: str, edited: bool
+) -> None:
+    old, new = distinct_masters()
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--auto-delete", "--prune-orphans")
+    assert sync(tmp_path, [old], *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    original = file_record(target)
+    key = str(target.relative_to(tmp_path))
+    peer = link_sidecar(target, False)
+    if edited:
+        peer.write_bytes(peer.read_bytes() + b"\n<!-- local edit -->")
+    before = peer.read_bytes(), peer.stat().st_mtime_ns
+    both = {"original": [old, new], "new": [new, old], "new-only": [new]}[first]
+    for generation, items in enumerate((both, [new]), start=2):
+        assert sync(tmp_path, items, *flags) == 0
+        assert (peer.read_bytes(), peer.stat().st_mtime_ns) == before
+        assert target.samefile(peer)
+        manifest = json.loads((tmp_path / AutoDeleteManifest.filename).read_text())
+        snapshot = json.loads((tmp_path / PruneSnapshot.filename).read_text())
+        assert manifest["generation"] == generation
+        assert manifest["files"]["M0"][key] == snapshot["files"]["M0"][key] == original
+
+
+@pytest.mark.parametrize("baseline", ["--auto-delete", "--prune-orphans"])
+@pytest.mark.parametrize("filtered", [False, True])
+def test_linked_xmp_keeps_independent_cleanup_baselines(
+    tmp_path: Path, baseline: str, filtered: bool
+) -> None:
+    old, new = distinct_masters()
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar")
+    assert sync(tmp_path, [old], *flags, baseline) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    peer = link_sidecar(target, False)
+    original = file_record(peer)
+    manifest = tmp_path / AutoDeleteManifest.filename
+    before = manifest.read_bytes() if manifest.exists() else None
+    limit = ("--recent", "1") if filtered else ()
+    assert sync(tmp_path, [new], *flags, "--auto-delete", "--prune-orphans", *limit) == 0
+    assert target.samefile(peer) and file_record(peer) == original
+    key = str(target.relative_to(tmp_path))
+    snapshot = json.loads((tmp_path / PruneSnapshot.filename).read_text())
+    tracked = snapshot["files"].get("M0", {}).get(key)
+    assert tracked == (original if baseline == "--prune-orphans" else None)
+    if filtered:
+        assert (manifest.read_bytes() if manifest.exists() else None) == before
+    else:
+        assert json.loads(manifest.read_text())["files"]["M0"][key] == original
+
+
+@pytest.mark.parametrize("cleanup", ["--auto-delete", "--prune-orphans"])
+def test_distinct_masters_are_both_tracked(tmp_path: Path, cleanup: str) -> None:
+    items = distinct_masters()
     assert sync(tmp_path, items, "--library", "SharedSync-test", "--xmp-sidecar", cleanup) == 0
     (target,) = tmp_path.rglob("*.xmp")
     state = AutoDeleteManifest.filename if cleanup == "--auto-delete" else PruneSnapshot.filename

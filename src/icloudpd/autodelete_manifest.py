@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import BinaryIO, Iterable
 
-from icloudpd.prune import FileRecord, file_record, lock_file
+from icloudpd.prune import FileRecord, SidecarIndex, file_record, lock_file
 
 
 class AutoDeleteLockError(OSError):
@@ -50,6 +50,7 @@ class AutoDeleteManifest:
         self.scope = scope
         self.temp_suffix = temp_suffix
         self.files = files or {}
+        self._sidecars = SidecarIndex()
         self.previous_active_ids = previous_active_ids
         self.generation = generation
         self.active_ids: set[str] = set()
@@ -236,6 +237,13 @@ class AutoDeleteManifest:
                 # Never refresh a known fingerprint from a local edit during a later scan.
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
+
+    def inherit_sidecar(self, asset_id: str, target: Path) -> bool:
+        """Return whether this path was already tracked under any master."""
+        relative = self._relative(str(target))
+        if self._sidecars.inherit(self.files, asset_id, relative):
+            self.invalidate_ownership()
+        return relative in self.files.get(asset_id, {})
 
     def record_shared_sidecar(self, writer: str, path: str, owners: set[str]) -> None:
         """Share only the verified writer's fingerprint, never a new baseline from disk."""

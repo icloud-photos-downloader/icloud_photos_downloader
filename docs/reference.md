@@ -918,10 +918,16 @@ code 2 without doing anything. The rejected combinations are listed with each op
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
     With [`--auto-delete`](auto-delete-parameter), icloudpd preserves a tracked
-    hard-linked XMP even when its metadata changes. If you also use
-    [`--prune-orphans`](prune-orphans-parameter), both checks keep their previous
-    fingerprints and continue processing other files. Once the extra links are
-    gone, icloudpd can refresh the XMP if it still matches the manifest.
+    hard-linked XMP even when its metadata changes or a different original
+    uses the same path first. A new owner inherits the saved fingerprint for
+    that path. A local edit does not replace it. Once the extra links are gone,
+    icloudpd can refresh the XMP if it still matches the manifest.
+
+    If you also use [`--prune-orphans`](prune-orphans-parameter), each inventory
+    keeps its own fingerprint. Pruning keeps the tracked sidecar while another
+    original seen at that path is still in the library, even on a filtered run.
+    Both checks can continue processing other files. This protection applies
+    to the XMP only. Tracking of the media file is unchanged.
 
     A symbolic link makes the path unsafe for `--auto-delete` and can cause
     icloudpd to skip local deletion for the run. An unavailable manifest
@@ -951,8 +957,11 @@ code 2 without doing anything. The rejected combinations are listed with each op
     still present and unchanged. If a refused deletion or listing retry sees
     the same entry again with unchanged metadata after its XMP disappeared,
     icloudpd writes it again.
-    If the XMP was edited, or disappears just before deletion, the asset stays
-    in iCloud. A deliberately preserved sidecar remains exempt from this check.
+    If that export was edited or disappears just before deletion, the asset
+    stays in iCloud. For a sidecar from another tool, icloudpd checks that it
+    still contains readable XML before each deletion attempt, including retries
+    and `--dry-run`. Valid edits are preserved. If the file disappears, becomes
+    empty or can no longer be parsed, icloudpd keeps the item in iCloud.
 
     With `--xmp-sidecar --dry-run`, icloudpd remembers media it would have saved
     earlier in the run when resolving matching file names and size suffixes.

@@ -53,6 +53,32 @@ class FileRecord(TypedDict):
     sha256: str
 
 
+class SidecarIndex:
+    """Reuse a tracked path's fingerprint without adopting the bytes currently on disk."""
+
+    def __init__(self) -> None:
+        self._by_path: dict[str, FileRecord] | None = None
+
+    def inherit(
+        self, files: dict[str, dict[str, FileRecord]], asset_id: str, relative: str
+    ) -> bool:
+        if relative in files.get(asset_id, {}):
+            return False
+        # Index once, only when a hard-linked XMP has a previously unknown owner.
+        if self._by_path is None:
+            self._by_path = {
+                path: record
+                for paths in files.values()
+                for path, record in paths.items()
+                if path.endswith(".xmp")
+            }
+        record = self._by_path.get(relative)
+        if record is None:
+            return False
+        files.setdefault(asset_id, {})[relative] = record
+        return True
+
+
 def file_record(path: Path) -> FileRecord:
     with path.open("rb") as source:
         checksum = hashlib.file_digest(source, "sha256").hexdigest()
@@ -127,6 +153,7 @@ class PruneSnapshot:
         self.lock = self.directory / ".icloudpd-prune.lock"
         self.scope = scope
         self.files: dict[str, dict[str, FileRecord]] = {}
+        self._sidecars = SidecarIndex()
         self.lock_handle: BinaryIO | None = None
         try:
             if self.lock.is_symlink():
@@ -200,9 +227,14 @@ class PruneSnapshot:
     def _relative(self, target: Path) -> str:
         return str((target.parent.resolve() / target.name).relative_to(self.directory))
 
-    def tracked_sidecar(self, asset_id: str, target: Path) -> FileRecord | None:
+    def tracked_sidecar(
+        self, asset_id: str, target: Path, *, inherit: bool = False
+    ) -> FileRecord | None:
         """Look up an existing fingerprint without adopting or refreshing the file."""
-        return self.files.get(asset_id, {}).get(self._relative(target))
+        relative = self._relative(target)
+        if inherit:
+            self._sidecars.inherit(self.files, asset_id, relative)
+        return self.files.get(asset_id, {}).get(relative)
 
     def record_shared_sidecar(
         self, writer: str, target: Path, owners: set[str], verified: FileRecord

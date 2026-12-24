@@ -2088,7 +2088,10 @@ def core_single_run(
                         and (sidecars is None or not deleting_from_icloud)
                     ):
                         sidecars = SidecarTracker(
-                            logger, dry_run=user_config.dry_run, prune=prune_snapshot
+                            logger,
+                            dry_run=user_config.dry_run,
+                            prune=prune_snapshot,
+                            auto_delete=auto_delete_manifest,
                         )
 
                     if user_config.skip_photos or user_config.skip_videos:
