@@ -568,12 +568,17 @@ def link_sidecar(target: Path, symlink: bool) -> Path:
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize("change", ["truncated", "removed", "empty", "dangling", "valid-edit"])
+@pytest.mark.parametrize(
+    "change", ["truncated", "removed", "empty", "dangling", "valid-edit", "stale", "current"]
+)
 def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change: str) -> None:
     item = shared((1,))[0]
     assert sync(tmp_path, [item], "--xmp-sidecar-only") == 0
     (target,) = tmp_path.rglob("*.xmp")
-    foreign = target.read_bytes().replace(b"icloudpd ", b"editor ")
+    original = target.read_bytes()
+    if change == "stale":
+        item._asset_record["fields"]["isFavorite"]["value"] = 1
+    foreign = original.replace(b"icloudpd ", b"editor ")
     target.write_bytes(foreign)
     if change in ("empty", "dangling"):
         peer = link_sidecar(target, change == "dangling")
@@ -601,6 +606,8 @@ def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change:
                 peer.write_bytes(b"")
             elif change == "truncated":
                 target.write_bytes(foreign[:40])
+            elif change in ("stale", "current"):
+                target.write_bytes(original)
             else:
                 target.write_bytes(foreign + b"\n<!-- local edit -->")
             return False
@@ -609,11 +616,16 @@ def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change:
     method = "delete_photo_dry_run" if dry_run else "delete_photo"
     with mock.patch(f"icloudpd.base.{method}", side_effect=refuse_first_attempt) as remove:
         assert sync(tmp_path, [item], *flags, current=current) == 0
-    if change == "valid-edit":
+    if change == "current":
+        assert remove.call_count == 2
+        assert target.read_bytes() == original
+    elif change == "valid-edit":
         assert remove.call_count == 2
         assert target.read_bytes() == foreign + b"\n<!-- local edit -->"
     else:
         remove.assert_called_once()
+        if change == "stale":
+            assert target.read_bytes() == original
 
 
 @pytest.mark.parametrize("symlink", [False, True])
@@ -1234,10 +1246,12 @@ def test_filtered_auto_delete_and_later_unambiguous_run(tmp_path: Path) -> None:
     assert ElementTree.parse(target).findtext(".//{*}Rating") is None
 
 
-def distinct_masters() -> list[PhotoAsset]:
-    items = shared((1, 0))
-    items[0]._master_record = dict(items[0]._master_record, recordName="M1")
-    items[0]._asset_record["fields"]["masterRef"]["value"]["recordName"] = "M1"
+def distinct_masters(order: tuple[int, ...] = (1, 0)) -> list[PhotoAsset]:
+    items = shared(order, page_size=len(order))
+    for index, item in zip(order, items, strict=True):
+        master = f"M{index}"
+        item._master_record = dict(item._master_record, recordName=master)
+        item._asset_record["fields"]["masterRef"]["value"]["recordName"] = master
     return items
 
 
@@ -1265,6 +1279,99 @@ def test_new_master_inherits_tracked_hardlink_without_refresh(
         snapshot = json.loads((tmp_path / PruneSnapshot.filename).read_text())
         assert manifest["generation"] == generation
         assert manifest["files"]["M0"][key] == snapshot["files"]["M0"][key] == original
+
+
+@pytest.mark.parametrize("reverse_ids", [False, True])
+@pytest.mark.parametrize("restore", [False, True])
+def test_linked_xmp_inherits_the_last_active_owners_fingerprint(
+    tmp_path: Path, reverse_ids: bool, restore: bool
+) -> None:
+    old, active, newcomer = distinct_masters((0, 1, 2) if reverse_ids else (1, 0, 2))
+    for item in (old, active):
+        item._asset_record["fields"]["isFavorite"]["value"] = 0
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--auto-delete", "--prune-orphans")
+    assert sync(tmp_path, [old, active], *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    original = target.read_bytes()
+    active._asset_record["fields"]["isFavorite"]["value"] = 1
+    assert sync(tmp_path, [active], *flags) == 0
+    latest = file_record(target)
+    assert target.read_bytes() != original
+    peer = link_sidecar(target, False)
+    if restore:
+        peer.write_bytes(original)
+    newcomer._asset_record["fields"]["captionEnc"] = {"type": "ENCRYPTED_BYTES", "value": "TmV3"}
+    assert sync(tmp_path, [newcomer], *flags) == 0
+    assert target.samefile(peer)
+    for name in (AutoDeleteManifest.filename, PruneSnapshot.filename):
+        state = json.loads((tmp_path / name).read_text())
+        assert state["files"]["M2"][str(target.relative_to(tmp_path))] == latest
+    peer.unlink()
+    assert sync(tmp_path, [newcomer], *flags) == 0
+    if restore:
+        assert target.read_bytes() == original
+    else:
+        assert ElementTree.parse(target).findtext(".//{*}title") == "New"
+
+
+@pytest.mark.parametrize("prune", [False, True])
+def test_linked_xmp_with_two_conflicting_active_owners(
+    tmp_path: Path, prune: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    hidden, visible, newcomer = distinct_masters((1, 0, 2))
+    visible._asset_record["fields"]["isFavorite"]["value"] = 0
+    flags = (
+        "--library",
+        "SharedSync-test",
+        "--xmp-sidecar",
+        "--auto-delete",
+        *(("--prune-orphans",) if prune else ()),
+    )
+    assert sync(tmp_path, [hidden, visible], *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    # A hidden owner still counts as active but misses the visible owner's refresh.
+    visible._asset_record["fields"]["isFavorite"]["value"] = 1
+    current = library(visible)
+    current.hidden = album(hidden)
+    assert sync(tmp_path, [visible], *flags, current=current) == 0
+    peer = link_sidecar(target, False)
+    before = target.read_bytes()
+    key = str(target.relative_to(tmp_path))
+    for generation in (3, 4):
+        assert sync(tmp_path, [newcomer], *flags) == 0
+        assert target.read_bytes() == before
+        manifest = json.loads((tmp_path / AutoDeleteManifest.filename).read_text())
+        assert manifest["generation"] == generation
+        assert key not in manifest["files"]["M2"]
+        if generation == 3:
+            assert peer.samefile(target)
+            peer.unlink()
+    assert "conflicting saved XMP fingerprints" in caplog.text
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+def test_render_failure_retains_the_new_owners_tracked_xmp(
+    tmp_path: Path, filtered: bool, linked: bool
+) -> None:
+    old, new = distinct_masters()
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--auto-delete", "--prune-orphans")
+    assert sync(tmp_path, [old], *flags) == 0
+    (target,) = tmp_path.rglob("*.xmp")
+    original = file_record(target)
+    if linked:
+        peer = link_sidecar(target, False)
+    new._asset_record["fields"]["keywordsEnc"] = {
+        "type": "ENCRYPTED_BYTES",
+        "value": base64.b64encode(b'<?xml version="1.0"?><plist><array>').decode("ascii"),
+    }
+    limit = ("--recent", "1") if filtered else ()
+    assert sync(tmp_path, [new], *flags, *limit) == 0
+    assert target.is_file() and file_record(target) == original
+    if linked:
+        assert target.samefile(peer)
+    snapshot = json.loads((tmp_path / PruneSnapshot.filename).read_text())
+    assert snapshot["files"]["M0"][str(target.relative_to(tmp_path))] == original
 
 
 @pytest.mark.parametrize("baseline", ["--auto-delete", "--prune-orphans"])

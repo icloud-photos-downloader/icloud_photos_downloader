@@ -234,6 +234,10 @@ class AutoDeleteManifest:
             local_path = self._local_path(relative)
             records = self.files.setdefault(asset_id, {})
             if relative not in records:
+                if relative in self._sidecars.ambiguous:
+                    # Conflicting claims must not turn a local edit into a new baseline.
+                    self.protected_ids.add(asset_id)
+                    continue
                 # Never refresh a known fingerprint from a local edit during a later scan.
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
@@ -241,7 +245,7 @@ class AutoDeleteManifest:
     def inherit_sidecar(self, asset_id: str, target: Path) -> bool:
         """Return whether this path was already tracked under any master."""
         relative = self._relative(str(target))
-        if self._sidecars.inherit(self.files, asset_id, relative):
+        if self._sidecars.inherit(self.files, asset_id, relative, self.previous_active_ids):
             self.invalidate_ownership()
         return relative in self.files.get(asset_id, {})
 

@@ -57,25 +57,42 @@ class SidecarIndex:
     """Reuse a tracked path's fingerprint without adopting the bytes currently on disk."""
 
     def __init__(self) -> None:
-        self._by_path: dict[str, FileRecord] | None = None
+        self._by_path: dict[str, FileRecord | None] | None = None
+        self.ambiguous: set[str] = set()
 
     def inherit(
-        self, files: dict[str, dict[str, FileRecord]], asset_id: str, relative: str
+        self,
+        files: dict[str, dict[str, FileRecord]],
+        asset_id: str,
+        relative: str,
+        previous_active_ids: set[str] | None = None,
     ) -> bool:
         if relative in files.get(asset_id, {}):
             return False
-        # Index once, only when a hard-linked XMP has a previously unknown owner.
+        # A manifest can retain absent owners for 30 scans. Prefer the last
+        # complete inventory, never the order of the IDs in the JSON file.
         if self._by_path is None:
-            self._by_path = {
-                path: record
-                for paths in files.values()
-                for path, record in paths.items()
-                if path.endswith(".xmp")
-            }
-        record = self._by_path.get(relative)
-        if record is None:
+            active: dict[str, FileRecord | None] = {}
+            absent: dict[str, FileRecord | None] = {}
+            for owner, paths in files.items():
+                index = (
+                    active
+                    if previous_active_ids is None or owner in previous_active_ids
+                    else absent
+                )
+                for path, record in paths.items():
+                    if path.endswith(".xmp") and index.setdefault(path, record) != record:
+                        index[path] = None
+            for path, fallback in absent.items():
+                active.setdefault(path, fallback)
+            self._by_path = active
+        if relative not in self._by_path:
             return False
-        files.setdefault(asset_id, {})[relative] = record
+        saved = self._by_path[relative]
+        if saved is None:
+            self.ambiguous.add(relative)
+            raise ValueError(f"conflicting saved XMP fingerprints for {relative}")
+        files.setdefault(asset_id, {})[relative] = saved
         return True
 
 
@@ -321,6 +338,7 @@ class PruneSnapshot:
             if asset_id in inventory
             for relative in paths
         }
+        retained_paths.update(self._sidecars.ambiguous)
         batch: Path | None = None
         for asset_id in list(self.files):
             if asset_id in inventory or asset_id not in self.previous_ids:

@@ -136,38 +136,50 @@ class SidecarTracker:
         keep_existing: bool = False,
     ) -> tuple[str, bytes] | None:
         """Return the original owner and bytes to install now, or None to leave the file alone."""
-        if path in self.failed_writes:
-            return None
         target = Path(path + ".xmp")
+        content = None
+        if path not in self.failed_writes:
+            try:
+                content = render_xmp(record, size)
+            except Exception as error:
+                self.write_failed(path)
+                self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
         try:
-            content = render_xmp(record, size)
-        except Exception as error:
-            self.write_failed(path)
-            self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
-            return None
-
-        try:
+            previous = self._seen.get(path)
+            info, link = _sidecar_stat(target) if previous is None else (None, previous.link)
+            # A failed render still references this path. A previous dispute
+            # also needs resolving after the extra hard link is removed.
+            inherit = (
+                content is None
+                or (
+                    (self.auto_delete is not None or keep_existing)
+                    and link is not None
+                    and not target.is_symlink()
+                )
+                or (
+                    self.auto_delete is not None
+                    and info is not None
+                    and master_id in self.auto_delete.protected_ids
+                )
+            )
+            tracked = None
+            known = True
+            # Check both inventories even if one reports conflicting fingerprints.
+            try:
+                if self.prune is not None and (inherit or (info is not None and not keep_existing)):
+                    tracked = self.prune.tracked_sidecar(master_id, target, inherit=inherit)
+            finally:
+                if inherit and self.auto_delete is not None:
+                    known = self.auto_delete.inherit_sidecar(master_id, target)
+            if content is None:
+                return None
+            if not known and tracked is not None:
+                # Only pruning may know the link on the first auto-delete run.
+                keep_existing = True
             name = record.get("recordName")
             if not isinstance(name, str) or not name:
                 raise ValueError("missing asset record name")
             digest = hashlib.sha256(content).digest()
-            previous = self._seen.get(path)
-            info, link = _sidecar_stat(target) if previous is None else (None, previous.link)
-            # A different master may already own this path. Retain its fingerprint
-            # in each inventory even on a filtered run without an auto-delete manifest.
-            inherit = (
-                link is not None
-                and (self.auto_delete is not None or keep_existing)
-                and not target.is_symlink()
-            )
-            tracked = None
-            if self.prune is not None and (inherit or (info is not None and not keep_existing)):
-                tracked = self.prune.tracked_sidecar(master_id, target, inherit=inherit)
-            if inherit and self.auto_delete is not None:
-                known = self.auto_delete.inherit_sidecar(master_id, target)
-                # On the first auto-delete run, only pruning may know the link.
-                if not known and tracked is not None:
-                    keep_existing = True
             if previous is None:
                 # A stale pruning fingerprint schedules an update without blocking the export.
                 if not keep_existing and tracked is not None and digest.hex() != tracked["sha256"]:
@@ -247,7 +259,13 @@ class SidecarTracker:
                         if previous.simulated_creation and link is None:
                             continue
                         raise ValueError("missing or empty XMP sidecar")
-                    _read_xmp_toolkit(target)
+                    toolkit = _read_xmp_toolkit(target)
+                    if toolkit and toolkit.startswith("icloudpd"):
+                        # A restore can replace a third-party file with an older export.
+                        if previous.protected:
+                            verified_fingerprint(target, previous)
+                    elif self.dry_run:
+                        self.preserve(path)
                 else:
                     verified_fingerprint(target, previous)
             except (OSError, ValueError) as error:
