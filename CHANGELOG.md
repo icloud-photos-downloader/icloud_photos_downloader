@@ -8,6 +8,7 @@
 - chore: with `--log-level debug`, a listing that ends early now logs what iCloud returned on the page where it stopped (record types) and whether asking again found an asset or failed [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 - fix: `--auto-delete` now also runs when iCloud counts more items in Recently Deleted than it lists, unless asking again shows that the listing may have ended early; files of items iCloud doesn't list are kept. On accounts where iCloud returns the first item again for positions after the last one, a download no longer fails with "the listing ended early", but warns that the counts don't match and exits with code 0 [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 - fix: when XMP metadata conflicts at one path, warn once and use the lowest asset record name seen. With `--xmp-sidecar`, skip iCloud deletion on an XMP failure or known conflict and exit with code 1 if the connection fails during deletion [#1569](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1569)
+- fix: with more than one `--album`, "Downloading N ..." in the log, the progress bar and the web UI count the photos of the current album; they used the total of all albums for each one, so the progress stopped before 100 % and started again
 
 ## 1.36.2 (2026-12-12)
 

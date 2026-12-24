@@ -2113,13 +2113,11 @@ def core_single_run(
                         map_, len
                     )
 
-                    def sum_(inp: Iterable[int]) -> int:
-                        return sum(inp)
-
                     album_sizes = list(album_lengths(albums))
-                    photos_count: int | None = sum_(album_sizes)
                     for photo_album, album_size in zip(albums, album_sizes, strict=True):
                         photos_enumerator: Iterable[PhotoAsset] = photo_album
+                        # the progress starts again with each album
+                        photos_count: int | None = album_size
 
                         # Optional: Only download the x most recent photos.
                         if user_config.recent is not None:
