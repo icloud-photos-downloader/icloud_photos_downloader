@@ -409,6 +409,34 @@ class CliTestCase(TestCase):
                 ]
             )
 
+    def test_username_with_attached_value(self) -> None:
+        """--username=u1 starts a configuration like --username u1, as for every other option"""
+        expected = parse(
+            ["--directory", "abc", "--username", "u1", "--username", "u2", "--directory", "def"]
+        )
+        self.assertEqual([config.username for config in expected[1]], ["u1", "u2"])
+        for first, second in [
+            (["--username=u1"], ["--username=u2"]),
+            (["-uu1"], ["-uu2"]),
+            (["-u=u1"], ["-u=u2"]),
+            (["--username", "u1"], ["--username=u2"]),
+            (["--username=u1"], ["-u", "u2"]),
+        ]:
+            with self.subTest(first=first, second=second):
+                self.assertEqual(
+                    parse(["--directory", "abc", *first, *second, "--directory", "def"]), expected
+                )
+
+    def test_value_that_looks_like_username(self) -> None:
+        """a value with a space is not an option for argparse, so it starts no configuration"""
+        _, user_configs = parse(
+            ["--directory", "abc", "--smtp-password", "-u pass", "--username", "u1"]
+        )
+        self.assertEqual(
+            [(config.username, config.smtp_password) for config in user_configs],
+            [("u1", "-u pass")],
+        )
+
     def test_live_photo_size_choices(self) -> None:
         for choice, expected in [
             ("original", LivePhotoVersionSize.ORIGINAL),
