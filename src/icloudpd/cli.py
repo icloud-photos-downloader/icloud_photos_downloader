@@ -633,6 +633,14 @@ def map_to_config(user_ns: argparse.Namespace) -> UserConfig:
     )
 
 
+def starts_user_config(arg: str) -> bool:
+    """-u or --username, also with the value attached (--username=u1, -uu1)
+
+    An argument with a space is a value, e.g. --smtp-password "-u pass"
+    """
+    return arg == "--username" or (arg.startswith(("--username=", "-u")) and " " not in arg)
+
+
 def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
     # default --help
     if len(args) == 0:
@@ -647,7 +655,9 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
     global_ns, non_global_args = global_parser.parse_known_args(args)
 
     # Now split the remaining non-global args by username boundaries
-    splitted_args = foundation.split_with_alternatives(["-u", "--username"], non_global_args)
+    splitted_args = foundation.split_with_alternatives(
+        list(filter(starts_user_config, non_global_args)), non_global_args
+    )
     default_args = splitted_args[0]
 
     default_parser: argparse.ArgumentParser = add_options_for_user(
