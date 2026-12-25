@@ -58,5 +58,5 @@ The Apple ID is not part of the answers. The history lives in memory (the last 2
 ## Limitations
 
 - The port can't be changed. With Docker, map it to another port on the host instead, e.g. `-p 9090:8080`.
-- The web UI can't send the 2FA code by SMS; see [The 2FA Code Doesn't Arrive](mfa-code-not-arriving).
+- The web UI can't send the 2FA code by SMS; see [The 2FA Code Doesn't Arrive](mfa-code-not-arriving). If the code was missed, **Send a new code** on the code page asks Apple to send it to your devices again (at most once every 30 seconds).
 - The web UI doesn't support security keys (FIDO); see [FIDO](fido).
