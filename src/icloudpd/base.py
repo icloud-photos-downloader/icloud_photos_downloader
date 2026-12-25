@@ -917,6 +917,8 @@ class DownloadResult(NamedTuple):
     """every requested file is on disk now, downloaded earlier or in this run"""
     created_paths: tuple[str, ...] = ()
     expected_paths: tuple[str, ...] = ()
+    failed: int = 0
+    """files that could not be downloaded in this run"""
 
 
 NOT_DOWNLOADED = DownloadResult(downloaded=False, present=False)
@@ -1043,6 +1045,7 @@ def download_builder(
         base_target_dir = directory
     download_dir = os.path.normpath(os.path.join(base_target_dir, date_path))
     downloaded_any = False
+    failed = 0
     created_paths: list[str] = []
     expected_paths: list[str] = []
     # nothing is written in --only-print-filenames mode
@@ -1173,6 +1176,7 @@ def download_builder(
                 )
                 downloaded_any = downloaded_any or download_result
                 present = present and download_result
+                failed += not download_result
 
                 if download_result:
                     if dry_run and planned_download_sizes is not None:
@@ -1345,6 +1349,7 @@ def download_builder(
                     )
                     downloaded_any = downloaded_any or download_result
                     present = present and download_result
+                    failed += not download_result
                     if download_result:
                         if dry_run and planned_download_sizes is not None:
                             planned_download_sizes[lp_download_path] = version.size
@@ -1365,6 +1370,7 @@ def download_builder(
         present=present,
         created_paths=tuple(created_paths),
         expected_paths=tuple(dict.fromkeys(expected_paths)),
+        failed=failed,
     )
 
 
@@ -2260,6 +2266,7 @@ def core_single_run(
                             0 if photos_count is None else photos_count
                         )
                         photos_counter = 0
+                        failed_downloads = 0
                         # the first listed asset, which iCloud returns again for positions
                         # past the end of the listing on some accounts (#1562)
                         first_record_name: str | None = None
@@ -2298,6 +2305,7 @@ def core_single_run(
                                     if passer_result
                                     else NOT_DOWNLOADED
                                 )
+                                failed_downloads += download_result.failed
                                 if auto_delete_manifest is not None and auto_delete_complete:
                                     try:
                                         record_id = item._asset_record["recordName"]
@@ -2569,7 +2577,27 @@ def core_single_run(
                                 )
                             else:
                                 photo_video_phrase = "photos and videos"
-                            if (
+                            if failed_downloads:
+                                # each one was logged above, which is easy to miss in a long run
+                                message = (
+                                    f"Not everything was downloaded: {failed_downloads} "
+                                    f"file{'' if failed_downloads == 1 else 's'} failed. Run "
+                                    "icloudpd again to retry"
+                                )
+                                if (
+                                    user_config.ignore_indexing_state
+                                    and library_object.indexing_state_ignored
+                                    and not library_object.indexing_check_failed_on_missing_index
+                                ):
+                                    # keep the incomplete-listing warning in the last line (#1387)
+                                    message += (
+                                        ". The listing may also be incomplete: iCloud still "
+                                        "reported the library as indexing and "
+                                        "--ignore-indexing-state was used; a later run without "
+                                        "the option picks up what is missing"
+                                    )
+                                logger.error(message)
+                            elif (
                                 user_config.ignore_indexing_state
                                 and library_object.indexing_check_failed_on_missing_index
                             ):
