@@ -66,7 +66,7 @@ def authenticator(
     mfa_provider: MFAProvider,
     status_exchange: StatusExchange,
     username: str,
-    notificator: Callable[[], None],
+    notificator: Callable[..., None],
     response_observer: Callable[[Mapping[str, Any]], None] | None = None,
     cookie_directory: str | None = None,
     client_id: str | None = None,
@@ -127,7 +127,8 @@ def authenticator(
 
     elif icloud.requires_2sa:
         logger.info("Two-step authentication is required (2sa)")
-        notificator()
+        # The code is only asked for in the terminal, also with --mfa-provider webui
+        notificator(webui=False)
         request_2sa(icloud, logger)
 
     if adp_web_access:

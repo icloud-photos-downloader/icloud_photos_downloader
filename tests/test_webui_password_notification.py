@@ -175,6 +175,33 @@ class NotificationTextTestCase(TestCase):
     def test_code_in_console(self) -> None:
         self.assertIn("run the script manually", self._email())
 
+    def test_two_step_code_is_asked_in_the_terminal(self) -> None:
+        """2SA has no form in the web UI, so --mfa-provider webui doesn't change its email"""
+        global_config, user_configs = parse(
+            ["--mfa-provider", "webui", "--username", "jdoe@example.com"]
+            + ["--password", "password1", "--notification-email", "jdoe@example.com"]
+            + ["--auth-only"]
+        )
+        emails: list[str] = []
+
+        def request_code(*_: Any) -> None:
+            emails.extend(call.args[2] for call in smtp().sendmail.call_args_list)
+
+        with (
+            mock.patch(
+                "icloudpd.authentication.PyiCloudService",
+                return_value=mock.Mock(requires_2fa=False, requires_2sa=True),
+            ),
+            mock.patch("icloudpd.authentication.request_2sa", side_effect=request_code) as request,
+            mock.patch("smtplib.SMTP") as smtp,
+        ):
+            _process_all_users_once(global_config, user_configs, setup_logger(), StatusExchange())
+
+        request.assert_called_once()
+        self.assertEqual(len(emails), 1)
+        self.assertIn("run the script manually", emails[0])
+        self.assertNotIn("web UI", emails[0])
+
     def test_failed_notification_does_not_stop_the_sign_in(self) -> None:
         with mock.patch("smtplib.SMTP", side_effect=OSError("refused")):
             notificator_builder(
