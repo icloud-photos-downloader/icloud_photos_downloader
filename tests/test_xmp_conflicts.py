@@ -571,7 +571,9 @@ def link_sidecar(target: Path, symlink: bool) -> Path:
 @pytest.mark.parametrize(
     "change", ["truncated", "removed", "empty", "dangling", "valid-edit", "stale", "current"]
 )
-def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change: str) -> None:
+def test_recheck_foreign_xmp_before_retry(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, dry_run: bool, change: str
+) -> None:
     item = shared((1,))[0]
     assert sync(tmp_path, [item], "--xmp-sidecar-only") == 0
     (target,) = tmp_path.rglob("*.xmp")
@@ -624,6 +626,11 @@ def test_recheck_foreign_xmp_before_retry(tmp_path: Path, dry_run: bool, change:
         assert target.read_bytes() == foreign + b"\n<!-- local edit -->"
     else:
         remove.assert_called_once()
+        if change in ("truncated", "empty", "dangling"):
+            assert any(
+                str(target) in message and "Repair or remove the .xmp file" in message
+                for message in caplog.messages
+            )
         if change == "stale":
             assert target.read_bytes() == original
 
@@ -716,7 +723,11 @@ def test_interrupted_xmp_refresh_before_next_icloud_delete(
     "delete", [("--delete-after-download",), ("--keep-icloud-recent-days", "30")]
 )
 def test_unusable_sidecar_blocks_only_its_icloud_delete(
-    tmp_path: Path, kind: str, dry_run: bool, delete: tuple[str, ...]
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    dry_run: bool,
+    delete: tuple[str, ...],
 ) -> None:
     assert sync(tmp_path, shared((1,)), "--xmp-sidecar-only") == 0
     (target,) = tmp_path.rglob("*.xmp")
@@ -742,6 +753,10 @@ def test_unusable_sidecar_blocks_only_its_icloud_delete(
     unused.assert_not_called()
     expected.assert_called_once()
     assert expected.call_args.args[2] is items[1]
+    assert any(
+        str(target) in message and "Repair or remove the .xmp file" in message
+        for message in caplog.messages
+    )
     if before is None:
         assert target.is_symlink() and not target.exists()
     else:
@@ -1075,6 +1090,7 @@ def test_prune_skips_only_the_failed_sidecar(
     with mock.patch("icloudpd.base.generate_xmp_file", side_effect=PermissionError("read-only")):
         assert sync(tmp_path, shared((0,)), *flags) == 0
     assert "Could not write XMP sidecar" in caplog.text
+    assert "Repair or remove" not in caplog.text
     if auto_delete:
         assert "Skipping auto-delete: active-library scan did not complete" in caplog.text
     assert file_record(target) == before["M0"][key]

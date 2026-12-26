@@ -20,7 +20,7 @@ from icloudpd.base import _process_all_users_once, download_scope
 from icloudpd.cli import parse
 from icloudpd.prune import PruneSnapshot, file_record, lock_file
 from icloudpd.status import StatusExchange
-from icloudpd.xmp_sidecar import generate_xmp_file
+from icloudpd.xmp_sidecar import generate_xmp_file, render_xmp
 from pyicloud_ipd.asset_version import AssetVersion
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.item_type import AssetItemType
@@ -759,6 +759,55 @@ def test_unreadable_state_or_file_disables_cleanup_without_stopping_downloads(
     assert manifest_path(tmp_path).read_bytes() == before
     assert (tmp_path / "data/2018/07/12/new.JPG").exists()
     assert (tmp_path / "data/2018/07/12/photo.JPG").exists()
+
+
+@pytest.mark.parametrize("change", ["upgrade", "favorite"])
+def test_unreadable_xmp_does_not_block_auto_delete_during_pruning(
+    tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture, change: str
+) -> None:
+    removed = photo("removed", "removed.JPG")
+    kept = photo("kept", "kept.JPG")
+    current = library(removed)
+    current.library_type = "shared"
+    current.zone_id = {"zoneName": "SharedSync-test"}
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--skip-live-photos")
+    assert run(tmp_path, current, flags) == 0
+
+    # A filtered scan tracks the new sidecar in pruning only.
+    cleanup = (*flags, "--prune-orphans")
+    current.all = album(kept)
+    assert run(tmp_path, current, (*cleanup, "--recent", "1")) == 0
+    root = tmp_path / "data"
+    target = root / "2018/07/12/kept.JPG.xmp"
+    key = str(target.relative_to(root))
+    original = file_record(target)
+    damaged = target.read_bytes()[:40]
+    target.write_bytes(damaged)
+    current.recently_deleted = album(removed)
+    if change == "favorite":
+        kept._asset_record["fields"]["isFavorite"] = {"type": "INT64", "value": 1}
+
+    with (
+        mock.patch("icloudpd.xmp_sidecar.version_info", version_info._replace(version="999.0"))
+        if change == "upgrade"
+        else nullcontext()
+    ):
+        for generation in (2, 3):
+            caplog.clear()
+            assert run(tmp_path, current, cleanup) == 0
+            assert json.loads(manifest_path(tmp_path).read_text())["generation"] == generation
+            assert (target.parent / "removed.JPG").exists() == (generation == 2)
+            assert target.read_bytes() == damaged
+            snapshot = json.loads((root / PruneSnapshot.filename).read_text())
+            assert snapshot["files"]["kept"][key] == original
+            assert "Repair or remove the .xmp file" in caplog.text
+
+        # Removing just the damaged sidecar lets the next export recreate it.
+        target.unlink()
+        assert run(tmp_path, current, cleanup) == 0
+        assert target.read_bytes() == render_xmp(kept._asset_record, AssetVersionSize.ORIGINAL)
+        for path in (manifest_path(tmp_path), root / PruneSnapshot.filename):
+            assert json.loads(path.read_text())["files"]["kept"][key] == file_record(target)
 
 
 @pytest.mark.parametrize("change", ["upgrade", "favorite"])

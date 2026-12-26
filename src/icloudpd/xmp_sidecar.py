@@ -85,11 +85,21 @@ def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] 
     return info, link
 
 
+class InvalidXMPError(ValueError):
+    """The existing sidecar is unusable and was left untouched."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"{reason}. Repair or remove the .xmp file. "
+            "icloudpd recreates missing sidecars on the next export."
+        )
+
+
 def _read_xmp_toolkit(target: Path) -> str | None:
     try:
         root = ElementTree.parse(target).getroot()
-    except (ElementTree.ParseError, LookupError) as error:
-        raise ValueError(f"cannot parse existing XMP: {error}") from error
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        raise InvalidXMPError(f"cannot parse existing XMP: {error}") from error
     return root.attrib.get("{adobe:ns:meta/}xmptk")
 
 
@@ -258,7 +268,9 @@ class SidecarTracker:
                     if info is None or not info.st_size:
                         if previous.simulated_creation and link is None:
                             continue
-                        raise ValueError("missing or empty XMP sidecar")
+                        if info is None and link is None:
+                            raise ValueError("missing XMP sidecar")
+                        raise InvalidXMPError("missing or empty XMP sidecar")
                     toolkit = _read_xmp_toolkit(target)
                     if toolkit and toolkit.startswith("icloudpd"):
                         # A restore can replace a third-party file with an older export.
@@ -271,7 +283,7 @@ class SidecarTracker:
             except (OSError, ValueError) as error:
                 self.write_failed(path)
                 self.logger.warning(
-                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", path, error
+                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", target, error
                 )
                 return False
         return True
@@ -303,7 +315,7 @@ def generate_xmp_file(
     sidecar_path: str = download_path + ".xmp"
     info, link = _sidecar_stat(Path(sidecar_path))
     if link is not None and (info is None or not info.st_size):
-        raise ValueError("linked XMP sidecar has a missing or empty target")
+        raise InvalidXMPError("linked XMP sidecar has a missing or empty target")
 
     if info is not None and info.st_size != 0:
         xmptk_value = _read_xmp_toolkit(Path(sidecar_path))
