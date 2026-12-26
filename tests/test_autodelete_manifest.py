@@ -102,6 +102,80 @@ def test_one_repaired_sidecar_cannot_clear_other_protections(tmp_path: Path) -> 
     assert "removed" in manifest.protected_ids
 
 
+@pytest.mark.parametrize("protected", [False, True])
+def test_unverified_link_outlives_missing_media(tmp_path: Path, protected: bool) -> None:
+    manifest = _eligible(tmp_path)
+    source, target = tmp_path / "removed.jpg.xmp", tmp_path / "other.jpg.xmp"
+    source.write_bytes(b"<metadata/>")
+    target.hardlink_to(source)
+    media = target.with_suffix("")
+    media.write_bytes(b"other")
+    manifest.record_active("other", [str(media)])
+    manifest.record_active("removed", [str(source)])
+    manifest.active_ids.discard("removed")
+    assert manifest.paths_for_deleted("removed")  # Cache ownership before the new claim.
+    manifest.record_active("other", [str(target)], failed_sidecars={str(media)})
+    assert not manifest.paths_for_deleted("removed")
+    if protected:
+        manifest.protected_ids.add("other")
+    manifest.save()
+    media.unlink()
+
+    restored = AutoDeleteManifest.load(tmp_path, SCOPE)
+    restored.record_active("kept", [])
+    _autodelete(restored, "removed", "other")
+    assert source.samefile(target)
+    assert (tmp_path / "removed.jpg").exists()
+    assert "other" in restored.files and target.name not in restored.files["other"]
+
+
+@pytest.mark.parametrize("failed_owner", ["stale", "survivor"])
+def test_expiring_unverified_xmp_claim_protects_the_survivor(
+    tmp_path: Path, failed_owner: str
+) -> None:
+    manifest = AutoDeleteManifest(tmp_path, SCOPE)
+    stale, survivor = tmp_path / "stale.jpg.xmp", tmp_path / "survivor.jpg.xmp"
+    stale.write_bytes(b"<metadata/>")
+    survivor.hardlink_to(stale)
+    for owner, path in (("stale", stale), ("survivor", survivor)):
+        failed = {str(path.with_suffix(""))} if owner == failed_owner else set()
+        manifest.record_active(owner, [str(path)], failed_sidecars=failed)
+    manifest.commit_generation()
+    manifest.save()
+
+    for _ in range(AutoDeleteManifest.retention_generations):
+        manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+        manifest.record_active("survivor", [])
+        manifest.reconcile_missing()
+        manifest.commit_generation()
+        manifest.save()
+    restored = AutoDeleteManifest.load(tmp_path, SCOPE)
+    assert "stale" not in restored.files
+    # Verifying the surviving path must not undo the ownership protection.
+    restored.record_active("survivor", [str(survivor)])
+    assert "survivor" in restored.protected_ids
+    assert stale.samefile(survivor)
+
+
+def test_pending_deletion_protects_unverified_claim_after_repair(tmp_path: Path) -> None:
+    manifest = _eligible(tmp_path)
+    target = tmp_path / "removed.jpg.xmp"
+    target.write_bytes(b"<metadata/>")
+    manifest.record_active("removed", [str(target)])
+    manifest.active_ids.discard("removed")
+    manifest.mark_deletions_pending(["removed"])
+
+    # The pending path vanishes after another owner tried to export to it.
+    manifest.record_active("kept", [str(target)], failed_sidecars={str(target.with_suffix(""))})
+    target.unlink()
+    manifest.reconcile_missing()
+    manifest.save()
+    restored = AutoDeleteManifest.load(tmp_path, SCOPE)
+    target.write_bytes(b"<repaired/>")
+    restored.record_active("kept", [str(target)])
+    assert "kept" in restored.protected_ids
+
+
 def test_history_and_ids_without_local_files_survive_roundtrip(tmp_path: Path) -> None:
     manifest = _baseline(tmp_path)
     old_record = manifest.files["removed"]["removed.jpg"].copy()

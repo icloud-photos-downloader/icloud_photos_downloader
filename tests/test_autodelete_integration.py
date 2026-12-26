@@ -1,5 +1,6 @@
 """Exercise download naming, complete scans and deletion together, without iCloud access."""
 
+import base64
 import datetime
 import json
 import logging
@@ -907,6 +908,64 @@ def test_unreadable_xmp_never_authorizes_auto_delete(
         else:
             assert media.read_bytes() == b"photo"
             assert target.read_bytes() == edited
+
+
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+def test_failed_xmp_render_still_claims_hard_link_during_auto_delete(
+    tmp_path: Path,
+    media_writer: mock.MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    prune: bool,
+    linked: bool,
+) -> None:
+    active, old = photo("active", "active.JPG"), photo("old", "old.JPG")
+    other, new = photo("other", "other.JPG"), photo("new", "new.JPG")
+    current = library(active, old, other)
+    current.library_type = "shared"
+    current.zone_id = {"zoneName": "SharedSync-test"}
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--skip-live-photos")
+    assert run(tmp_path, current, flags) == 0
+    cleanup = (*flags, "--prune-orphans") if prune else flags
+    current.all = album(active)
+    current.recently_deleted = album(old, other)
+    assert run(tmp_path, current, cleanup) == 0
+
+    # A new owner appears on the second absence. Only its XMP shares an inode.
+    folder = tmp_path / "data/2018/07/12"
+    source, target = folder / "old.JPG.xmp", folder / "new.JPG.xmp"
+    original = source.read_bytes()
+    if linked:
+        target.hardlink_to(source)
+    else:
+        target.write_bytes(original)
+    (folder / "new.JPG").write_bytes(b"fresh")
+    new._asset_record["fields"]["keywordsEnc"] = {
+        "type": "ENCRYPTED_BYTES",
+        "value": base64.b64encode(b'<?xml version="1.0"?><plist><array>').decode("ascii"),
+    }
+    current.all = album(new, active)
+    before = manifest_path(tmp_path).read_bytes()
+    with mock.patch("icloudpd.autodelete.delete_file_dry_run", return_value=True) as preview:
+        assert run(tmp_path, current, (*cleanup, "--dry-run")) == 0
+    expected = {"other.JPG", "other.JPG.xmp"}
+    if not linked:
+        expected.update(("old.JPG", "old.JPG.xmp"))
+    assert {Path(call.args[1]).name for call in preview.call_args_list} == expected
+    assert manifest_path(tmp_path).read_bytes() == before
+
+    caplog.clear()
+    assert run(tmp_path, current, cleanup) == 0
+    assert "Could not render XMP sidecar" in caplog.text
+    assert (folder / "old.JPG").exists() == source.exists() == linked
+    assert not (folder / "other.JPG").exists()
+    assert not (folder / "other.JPG.xmp").exists()
+    assert (folder / "new.JPG").read_bytes() == b"fresh"
+    assert target.read_bytes() == original
+    if linked:
+        assert source.samefile(target)
+    state = json.loads(manifest_path(tmp_path).read_text())
+    assert str(target.relative_to(tmp_path / "data")) not in state["files"]["new"]
 
 
 @pytest.mark.parametrize("change", ["upgrade", "favorite"])

@@ -930,9 +930,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
     If icloudpd cannot parse an XMP during export, `--auto-delete` does
     not use it as a new baseline for deletion. It protects the item across
     scans, even if an older version recorded the unreadable file. Once
-    icloudpd recreates the sidecar, the usual checks apply again. Other
-    items remain eligible for cleanup. [`--prune-orphans`](prune-orphans-parameter)
-    keeps its own fingerprints and quarantine rules.
+    icloudpd recreates the sidecar, the usual checks apply again.
+
+    If an XMP cannot be verified, its path still counts when checking
+    whether two items share a file through hard links. This protects both
+    items from `--auto-delete`, even if one photo disappears or its tracking
+    record expires. Unrelated items remain eligible for cleanup.
+    [`--prune-orphans`](prune-orphans-parameter) keeps its own fingerprints
+    and quarantine rules.
 
     When another original takes over a tracked XMP path, pruning carries the
     fingerprint over to the new original if the XMP has hard links, rendering
