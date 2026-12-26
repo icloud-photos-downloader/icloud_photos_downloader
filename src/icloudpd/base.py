@@ -53,6 +53,7 @@ from icloudpd.autodelete import autodelete_photos
 from icloudpd.autodelete_manifest import AutoDeleteLockError, AutoDeleteManifest
 from icloudpd.config import GlobalConfig, UserConfig
 from icloudpd.counter import Counter
+from icloudpd.diagnostics import write_photo_error_dump
 from icloudpd.email_notifications import send_2sa_notification
 from icloudpd.filename_policies import build_filename_with_policies, create_filename_builder
 from icloudpd.log_level import LogLevel
@@ -1005,15 +1006,14 @@ def download_builder(
         if inspect_only:
             raise ValueError("Cannot determine existing mirror filenames") from ex
         print(f"KeyError: {ex} attribute was not found in the photo fields.")
-        with open(file="icloudpd-photo-error.json", mode="w", encoding="utf8") as outfile:
-            json.dump(
-                {
-                    "master_record": photo._master_record,
-                    "asset_record": photo._asset_record,
-                },
-                outfile,
-            )
+        write_photo_error_dump(
+            "icloudpd-photo-error.json", photo._master_record, photo._asset_record
+        )
         print("icloudpd has saved the photo record to: ./icloudpd-photo-error.json")
+        print(
+            "Download links and similar sensitive values have been redacted "
+            "from it; please still review the file before sharing it."
+        )
         print("Please create a Gist with the contents of this file: https://gist.github.com")
         print(
             "Then create an issue on GitHub: "
