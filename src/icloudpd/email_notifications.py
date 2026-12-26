@@ -1,4 +1,4 @@
-"""Send an email notification when 2SA is expired"""
+"""Send an email notification when 2SA is expired or a password is needed"""
 
 import datetime
 import logging
@@ -17,15 +17,20 @@ def send_2sa_notification(
     smtp_no_tls: bool,
     to_addr: str | None,
     from_addr: str | None = None,
+    webui: bool = False,
+    password_needed: bool = False,
 ) -> None:
-    """Send an email notification when 2SA is expired"""
+    """Send an email notification when 2SA is expired or the web UI waits for the password"""
     to_addr = cast(str, to_addr if to_addr is not None else smtp_email)
     from_addr = (
         from_addr
         if from_addr is not None
         else (f"iCloud Photos Downloader <{smtp_email}>" if smtp_email else to_addr)
     )
-    logger.info("Sending 'two-step expired' notification via email...")
+    logger.info(
+        "Sending '%s' notification via email...",
+        "password needed" if password_needed else "two-step expired",
+    )
     smtp = smtplib.SMTP(smtp_host, smtp_port)
     smtp.set_debuglevel(0)
     # leaving explicit call of connect to not break unit tests, even though it is
@@ -37,14 +42,28 @@ def send_2sa_notification(
     if smtp_email is not None and smtp_password is not None:
         smtp.login(smtp_email, smtp_password)
 
-    subj = "icloud_photos_downloader: Two step authentication has expired"
+    if password_needed:
+        subj = "icloud_photos_downloader: Password needed"
+        reason = f"The icloud_photos_downloader script needs the iCloud password of {username}."
+        action = (
+            "Please enter it in the web UI. A two-factor authentication code may be needed too."
+        )
+    else:
+        subj = "icloud_photos_downloader: Two step authentication has expired"
+        reason = (
+            f"{username}'s two-step authentication has expired "
+            "for the icloud_photos_downloader script."
+        )
+        action = (
+            "Please enter the two-factor authentication code in the web UI."
+            if webui
+            else "Please log in to your server and run the script manually "
+            "to update two-step authentication."
+        )
     # RFC 5322 date with a numeric zone; strftime would use the locale's day and month names
     date = format_datetime(datetime.datetime.now(datetime.UTC))
 
-    message_text = f"""Hello,
-
-{username}'s two-step authentication has expired for the icloud_photos_downloader script.
-Please log in to your server and run the script manually to update two-step authentication."""
+    message_text = f"Hello,\n\n{reason}\n{action}"
 
     msg = f"From: {from_addr}\n" + f"To: {to_addr}\nSubject: {subj}\nDate: {date}\n\n{message_text}"
 
