@@ -10,6 +10,7 @@
 - fix: when XMP metadata conflicts at one path, warn once and use the lowest asset record name seen. With `--xmp-sidecar`, skip iCloud deletion on an XMP failure or known conflict and exit with code 1 if the connection fails during deletion [#1569](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1569)
 - fix: with more than one `--album`, "Downloading N ..." in the log, the progress bar and the web UI count the photos of the current album; they used the total of all albums for each one, so the progress stopped before 100 % and started again
 - fix: `--username=me@example.com` and `-ume@example.com` start a user configuration like `--username me@example.com` does; the first one was refused as "unrecognized arguments", and a later one replaced the user before it instead of adding another
+- fix: with `--password-provider webui`, the notification email or script is now sent when the web UI starts waiting for the password; it used to be sent only after the password was entered. The email says what to enter in the web UI, and with `--mfa-provider webui` the code that follows no longer sends a second one
 
 ## 1.36.2 (2026-12-12)
 

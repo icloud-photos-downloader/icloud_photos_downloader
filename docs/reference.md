@@ -975,8 +975,10 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--smtp-username X`, `--smtp-password X`, `--smtp-host X`, `--smtp-port X`, `--smtp-no-tls`
     
 :   Settings for email notifications when two-factor authentication is required.
-    An email is sent whenever iCloud asks for a code, if `--smtp-username` or
-    [`--notification-email`](notification-email-parameter) is set.
+    An email is sent whenever iCloud asks for a code, and whenever the [web UI](webui) starts
+    waiting for the password (`--password-provider webui`), if `--smtp-username` or
+    [`--notification-email`](notification-email-parameter) is set. When both the password and
+    the code are entered in the web UI, one email is sent, before the password.
 
     - `--smtp-username`, `--smtp-password`: account for the SMTP server. `icloudpd` logs in
       only when both are set.
@@ -997,7 +999,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--notification-script X`
     
 :   Path to a script that is run, without arguments, whenever iCloud asks for a
-    two-factor authentication code, before `icloudpd` waits for the code.
+    two-factor authentication code, before `icloudpd` waits for the code. With
+    `--password-provider webui` it is also run before the [web UI](webui) waits for the
+    password; if the code is entered in the web UI too, it is not run again for the code.
 
 (skip-created-before-parameter)=
 `--skip-created-before X`

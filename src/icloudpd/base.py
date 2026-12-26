@@ -153,12 +153,20 @@ def ask_password_in_console(_user: str) -> str | None:
 
 
 def get_password_from_webui(
-    logger: Logger, status_exchange: StatusExchange, _user: str
+    logger: Logger,
+    status_exchange: StatusExchange,
+    notificator: Callable[[], None],
+    _user: str,
 ) -> str | None:
-    """Request two-factor authentication through Webui."""
+    """Request password through Webui."""
     if not status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_PASSWORD):
         logger.error("Expected NO_INPUT_NEEDED, but got something else")
         return None
+
+    # Notify before the wait, which lasts until somebody opens the web UI. An error means the
+    # password is asked again right after an attempt there, so nobody has to be called.
+    if status_exchange.get_error() is None:
+        notificator()
 
     # wait for input
     while True:
@@ -464,6 +472,21 @@ def _process_all_users_once(
             # Use shared status exchange instead of creating new ones per user
             status_exchange = shared_status_exchange
 
+            notificator = partial(
+                notificator_builder,
+                logger,
+                user_config.username,
+                user_config.smtp_username,
+                user_config.smtp_password,
+                user_config.smtp_host,
+                user_config.smtp_port,
+                user_config.smtp_no_tls,
+                user_config.notification_email,
+                user_config.notification_email_from,
+                str(user_config.notification_script) if user_config.notification_script else None,
+                webui=global_config.mfa_provider == MFAProvider.WEBUI,
+            )
+
             # Set up password providers with proper function replacements
             password_providers_dict: Dict[
                 PasswordProvider, Tuple[Callable[[str], str | None], Callable[[str, str], None]]
@@ -472,7 +495,12 @@ def _process_all_users_once(
             for provider in global_config.password_providers:
                 if provider == PasswordProvider.WEBUI:
                     password_providers_dict[provider] = (
-                        partial(get_password_from_webui, logger, status_exchange),
+                        partial(
+                            get_password_from_webui,
+                            logger,
+                            status_exchange,
+                            partial(notificator, webui=True, password_needed=True),
+                        ),
                         partial(update_password_status_in_webui, status_exchange),
                     )
                 elif provider == PasswordProvider.CONSOLE:
@@ -563,20 +591,6 @@ def _process_all_users_once(
                 )
                 if user_config.directory is not None
                 else (lambda _s, _c, _p, **_options: NOT_DOWNLOADED)
-            )
-
-            notificator = partial(
-                notificator_builder,
-                logger,
-                user_config.username,
-                user_config.smtp_username,
-                user_config.smtp_password,
-                user_config.smtp_host,
-                user_config.smtp_port,
-                user_config.smtp_no_tls,
-                user_config.notification_email,
-                user_config.notification_email_from,
-                str(user_config.notification_script) if user_config.notification_script else None,
             )
 
             # Use core_single_run since we've disabled watch at this level
@@ -767,6 +781,8 @@ def notificator_builder(
     notification_email: str | None,
     notification_email_from: str | None,
     notification_script: str | None,
+    webui: bool = False,
+    password_needed: bool = False,
 ) -> None:
     try:
         if notification_script is not None:
@@ -785,11 +801,15 @@ def notificator_builder(
                 smtp_no_tls,
                 notification_email,
                 notification_email_from,
+                webui=webui,
+                password_needed=password_needed,
             )
         else:
             pass
     except Exception as error:
-        logger.error("Notification of the required MFA failed")
+        logger.error(
+            "Notification of the required %s failed", "password" if password_needed else "MFA"
+        )
         logger.debug(error)
 
 
@@ -1934,7 +1954,7 @@ def core_single_run(
     ],
     passer: Callable[[PhotoAsset], bool],
     downloader: Downloader,
-    notificator: Callable[[], None],
+    notificator: Callable[..., None],
     lp_filename_generator: Callable[[str], str],
 ) -> int:
     """Download all iCloud photos to a local directory for a single execution (no watch loop)"""
