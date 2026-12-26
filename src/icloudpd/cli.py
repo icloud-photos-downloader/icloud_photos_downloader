@@ -497,6 +497,11 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
         help="Address the WebUI server listens on. Use 127.0.0.1 to allow access from this computer only. Default: %(default)s",
         default="0.0.0.0",
     )
+    cloned.add_argument(
+        "--webui-url",
+        help="Address where you open the WebUI, for example http://nas.local:8080. It is added as a link to the notification email. Default: no link",
+        default=None,
+    )
     return cloned
 
 
@@ -699,6 +704,7 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
             mfa_provider=MFAProvider(global_ns.mfa_provider),
             mfa_auto_push=not global_ns.mfa_no_auto_push,
             webui_host=global_ns.webui_host,
+            webui_url=global_ns.webui_url,
         ),
         user_nses,
     )

@@ -88,3 +88,4 @@ class GlobalConfig:
     mfa_auto_push: bool = True
     webui_host: str = "0.0.0.0"
     webui_api: bool = False
+    webui_url: str | None = None

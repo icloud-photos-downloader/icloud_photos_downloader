@@ -106,6 +106,8 @@ class SignInFromCommandLineTestCase(TestCase):
                 "webui",
                 "--mfa-provider",
                 "webui",
+                "--webui-url",
+                "http://nas.local:8080",
                 "--username",
                 "jdoe@example.com",
                 "--notification-email",
@@ -138,6 +140,7 @@ class SignInFromCommandLineTestCase(TestCase):
 
         self.assertEqual(len(emails_before_password), 1)
         self.assertIn("Password needed", emails_before_password[0])
+        self.assertTrue(emails_before_password[0].endswith("\n\nhttp://nas.local:8080"))
 
 
 class NotificationTextTestCase(TestCase):
@@ -178,7 +181,8 @@ class NotificationTextTestCase(TestCase):
     def test_two_step_code_is_asked_in_the_terminal(self) -> None:
         """2SA has no form in the web UI, so --mfa-provider webui doesn't change its email"""
         global_config, user_configs = parse(
-            ["--mfa-provider", "webui", "--username", "jdoe@example.com"]
+            ["--mfa-provider", "webui", "--webui-url", "http://nas.local:8080"]
+            + ["--username", "jdoe@example.com"]
             + ["--password", "password1", "--notification-email", "jdoe@example.com"]
             + ["--auth-only"]
         )
@@ -201,6 +205,25 @@ class NotificationTextTestCase(TestCase):
         self.assertEqual(len(emails), 1)
         self.assertIn("run the script manually", emails[0])
         self.assertNotIn("web UI", emails[0])
+        self.assertNotIn("nas.local", emails[0])
+
+    def test_webui_url_is_on_its_own_line(self) -> None:
+        for password_needed in (True, False):
+            with self.subTest(password_needed=password_needed):
+                email = self._email(
+                    webui=True,
+                    password_needed=password_needed,
+                    webui_url=" https://photos.example.com/ ",
+                )
+                self.assertTrue(email.endswith(".\n\nhttps://photos.example.com/"))
+
+    def test_no_link_when_the_code_is_asked_in_the_terminal(self) -> None:
+        self.assertNotIn("nas.local", self._email(webui_url="http://nas.local:8080"))
+
+    def test_no_webui_url(self) -> None:
+        for url in (None, "", " "):
+            with self.subTest(url=url):
+                self.assertTrue(self._email(webui=True, webui_url=url).endswith("web UI."))
 
     def test_failed_notification_does_not_stop_the_sign_in(self) -> None:
         with mock.patch("smtplib.SMTP", side_effect=OSError("refused")):

@@ -13,6 +13,7 @@
 - fix: with `--password-provider webui`, the notification email or script is now sent when the web UI starts waiting for the password; it used to be sent only after the password was entered. The email says what to enter in the web UI, and with `--mfa-provider webui` the code that follows no longer sends a second one
 - fix: unreadable XMPs and links to empty or missing files block iCloud deletion, including on retries. `--auto-delete` protects items sharing an unverified XMP and still cleans up unrelated items with `--prune-orphans`
 - fix: with `--log-level error`, a run that ends because iCloud can't be reached or refuses the request, or because of a wrong two-factor code, now logs the reason; it used to end with exit code 1 and no message
+- feat: add `--webui-url` to set the address where you open the web UI, for example `http://nas.local:8080`; the notification email then includes it as a link when the password or code is entered in the web UI
 
 ## 1.36.2 (2026-12-12)
 
