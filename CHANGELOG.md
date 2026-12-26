@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: the two-factor page of the web UI has a **Send a new code** button for a code that was missed or expired, at most every 30 seconds
 - fix: when `--auto-delete` is skipped because the Recently Deleted listing doesn't match iCloud's count, the warning now says which check failed and with which numbers (counted and listed items, a count that changed while listing, or repeated items) [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 - feature: with `--dry-run`, a `--delete-list` line for a JPEG that is not found but is slightly larger than a photo with the same name and date names that photo and its size in iCloud, as a hint to check (it may be the same photo changed by `--set-exif-datetime`, or a different one); it is never deleted [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)
 - fix: `--delete-list` matches files named with their size as suffix by `--file-match-policy name-size-dedup-with-suffix` (`IMG_0001-123456.JPG`), only when the suffix is the asset's own size [#1537](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1537)

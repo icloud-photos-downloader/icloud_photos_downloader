@@ -74,3 +74,53 @@ class WebUIMfaTestCase(TestCase):
         self.assertFalse(thread.is_alive(), "request_2fa_web did not return")
         self.assertEqual(errors, [])
         self.assertEqual(status_exchange.get_status(), Status.NO_INPUT_NEEDED)
+
+
+class WebUIResendCodeTestCase(WebUIMfaTestCase):
+    def test_a_new_code_is_requested_once_per_press(self) -> None:
+        icloud = _icloud(code_is_valid=True)
+        status_exchange = StatusExchange()
+        thread, errors = self._start(icloud, status_exchange)
+        self.assertEqual(icloud.trigger_push_notification.call_count, 1)  # the first code
+
+        self.assertEqual(status_exchange.request_resend(now=100.0), "requested")
+        deadline = time.monotonic() + 5
+        while icloud.trigger_push_notification.call_count < 2:
+            if time.monotonic() > deadline:
+                self.fail("the new code was not requested")
+            time.sleep(0.01)
+        time.sleep(1.2)  # one more turn of the loop: nothing is sent without a new request
+        self.assertEqual(icloud.trigger_push_notification.call_count, 2)
+
+        self.assertTrue(status_exchange.set_payload("123456"))
+        thread.join(timeout=5)
+        self.assertEqual(errors, [])
+
+    def test_the_wait_between_requests(self) -> None:
+        status_exchange = StatusExchange()
+        status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_MFA)
+        self.assertEqual(status_exchange.request_resend(now=100.0), "requested")
+        self.assertEqual(status_exchange.request_resend(now=110.0), "wait")
+        self.assertEqual(status_exchange.request_resend(now=131.0), "requested")
+
+    def test_no_request_when_no_code_is_wanted(self) -> None:
+        status_exchange = StatusExchange()
+        self.assertEqual(status_exchange.request_resend(), "not_needed")
+        self.assertFalse(status_exchange.take_resend())
+
+    def test_the_request_survives_a_wrong_code(self) -> None:
+        icloud = _icloud(code_is_valid=False)
+        status_exchange = StatusExchange()
+        thread, errors = self._start(icloud, status_exchange)
+        self.assertTrue(status_exchange.set_payload("000000"))
+        self._wait_for_status(status_exchange, Status.NEED_MFA)
+        self.assertEqual(status_exchange.request_resend(now=100.0), "requested")
+        deadline = time.monotonic() + 5
+        while icloud.trigger_push_notification.call_count < 2:
+            if time.monotonic() > deadline:
+                self.fail("the new code was not requested")
+            time.sleep(0.01)
+        icloud.validate_2fa_code.return_value = True
+        self.assertTrue(status_exchange.set_payload("123456"))
+        thread.join(timeout=5)
+        self.assertEqual(errors, [])

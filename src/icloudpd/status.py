@@ -1,3 +1,4 @@
+import time
 from enum import Enum
 from threading import Lock
 from typing import Sequence
@@ -19,9 +20,15 @@ class Status(Enum):
         return self.name
 
 
+# a new code can be asked for at most this often (every request goes to Apple)
+RESEND_COOLDOWN_SECONDS = 30
+
+
 class StatusExchange:
     def __init__(self) -> None:
         self.lock = Lock()
+        self._resend_requested = False
+        self._last_resend: float | None = None
         self._status = Status.NO_INPUT_NEEDED
         self._payload: str | None = None
         self._error: str | None = None
@@ -53,6 +60,27 @@ class StatusExchange:
             )
             self._error = None
             return True
+
+    def request_resend(self, now: float | None = None) -> str:
+        """The user asks for a new two-factor code (the "Send a new code" button of the web UI).
+
+        Returns "requested", "wait" (asked a moment ago) or "not_needed" (no code is wanted now)."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            if self._status != Status.NEED_MFA:
+                return "not_needed"
+            if self._last_resend is not None and now - self._last_resend < RESEND_COOLDOWN_SECONDS:
+                return "wait"
+            self._last_resend = now
+            self._resend_requested = True
+            return "requested"
+
+    def take_resend(self) -> bool:
+        """True once per request for a new code; the authentication loop sends it."""
+        with self.lock:
+            requested = self._resend_requested
+            self._resend_requested = False
+            return requested
 
     def get_payload(self) -> str | None:
         with self.lock:

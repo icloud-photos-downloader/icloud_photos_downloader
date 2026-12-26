@@ -324,6 +324,12 @@ def request_2fa_web(
     while True:
         status = status_exchange.get_status()
         if status == Status.NEED_MFA:
+            if status_exchange.take_resend():
+                # the user missed the code and pressed "Send a new code" in the web UI
+                if icloud.trigger_push_notification():
+                    logger.info("A new two-factor code was requested")
+                else:
+                    logger.warning("Apple did not accept the request for a new two-factor code")
             time.sleep(1)
             continue
         else:
