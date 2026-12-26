@@ -810,6 +810,105 @@ def test_unreadable_xmp_does_not_block_auto_delete_during_pruning(
             assert json.loads(path.read_text())["files"]["kept"][key] == file_record(target)
 
 
+@pytest.mark.parametrize(
+    "encoding,recovery",
+    [
+        ("truncated", None),
+        ("shift_jis", None),
+        ("unknown-charset", None),
+        ("linked", None),
+        ("linked-empty", None),
+        ("legacy", None),
+        ("legacy", "recreate"),
+        ("truncated", "recreate"),
+        ("shift_jis", "repair"),
+    ],
+)
+def test_unreadable_xmp_never_authorizes_auto_delete(
+    tmp_path: Path,
+    media_writer: mock.MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    encoding: str,
+    recovery: str | None,
+) -> None:
+    active, other = photo("active", "active.JPG"), photo("other", "other.JPG")
+    item = photo("item", "existing.JPG")
+    current = library(active, other)
+    current.library_type = "shared"
+    current.zone_id = {"zoneName": "SharedSync-test"}
+    flags = ("--library", "SharedSync-test", "--xmp-sidecar", "--skip-live-photos")
+    assert run(tmp_path, current, flags) == 0
+
+    # Only the XMP is new on the filtered scan. Pruning alone knows its fingerprint.
+    media = tmp_path / "data/2018/07/12/existing.JPG"
+    media.write_bytes(b"photo")
+    target = media.with_suffix(".JPG.xmp")
+    current.all = album(item, active, other)
+    cleanup = (*flags, "--prune-orphans")
+    assert run(tmp_path, current, (*cleanup, "--recent", "1")) == 0
+    original = target.read_bytes()
+    if encoding.startswith("linked"):
+        (tmp_path / "linked.xmp").hardlink_to(target)
+    if encoding in ("truncated", "linked", "linked-empty", "legacy"):
+        edited = b"" if encoding == "linked-empty" else original[:40]
+    else:
+        caption = "旅行" if encoding == "shift_jis" else "image"
+        edited = (
+            f'<?xml version="1.0" encoding="{encoding}"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="other editor">'
+            f"<caption>{caption}</caption></x:xmpmeta>"
+        ).encode("shift_jis" if encoding == "shift_jis" else "ascii")
+    target.write_bytes(edited)
+    key = str(target.relative_to(tmp_path / "data"))
+    if encoding == "legacy":
+        # Reproduce the baseline saved by a version that accepted the damaged XMP.
+        state = json.loads(manifest_path(tmp_path).read_text())
+        state["files"]["item"] = {
+            str(media.relative_to(tmp_path / "data")): file_record(media),
+            key: file_record(target),
+        }
+        state["previous_active_ids"].append("item")
+        manifest_path(tmp_path).write_text(json.dumps(state))
+    item._asset_record["fields"]["isFavorite"] = {"type": "INT64", "value": 1}
+    caplog.clear()
+    assert run(tmp_path, current, cleanup) == 0
+    assert target.read_bytes() == edited
+    if encoding in ("shift_jis", "unknown-charset"):
+        assert "unsupported encoding" in caplog.text
+        assert "UTF-8" in caplog.text
+        assert "Repair or remove" not in caplog.text
+    else:
+        assert "Repair or remove" in caplog.text
+
+    state = json.loads(manifest_path(tmp_path).read_text())
+    if encoding != "legacy":
+        assert key not in state["files"]["item"]
+    assert "item" in state["protected_ids"]
+
+    if recovery:
+        if recovery == "recreate":
+            target.unlink()
+        else:
+            target.write_bytes(original)
+        assert run(tmp_path, current, cleanup) == 0
+        assert target.read_bytes() == render_xmp(item._asset_record, AssetVersionSize.ORIGINAL)
+        state = json.loads(manifest_path(tmp_path).read_text())
+        assert state["files"]["item"][key] == file_record(target)
+        assert "item" not in state["protected_ids"]
+
+    # Test eligibility without pruning first moving the repaired file to quarantine.
+    current.all = album(active)
+    current.recently_deleted = album(item, other)
+    for scan in (1, 2):
+        assert run(tmp_path, current, flags if recovery else cleanup) == 0
+        assert media.with_name("other.JPG").exists() == (scan == 1)
+        if recovery:
+            assert media.exists() == target.exists() == (scan == 1)
+        else:
+            assert media.read_bytes() == b"photo"
+            assert target.read_bytes() == edited
+
+
 @pytest.mark.parametrize("change", ["upgrade", "favorite"])
 def test_tracked_hard_link_does_not_block_auto_delete_during_pruning(
     tmp_path: Path, media_writer: mock.MagicMock, caplog: pytest.LogCaptureFixture, change: str

@@ -61,6 +61,47 @@ def test_requires_two_consecutive_absences_and_roundtrips(tmp_path: Path) -> Non
     assert third.paths_for_deleted("unknown") == set()
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [[], {"other": ["a.xmp"]}, {"removed": []}, {"removed": ["a.jpg"]}, {"removed": ["../a.xmp"]}],
+)
+def test_invalid_unverified_sidecars_stop_cleanup(tmp_path: Path, invalid: object) -> None:
+    manifest = _baseline(tmp_path)
+    state = json.loads(manifest.path.read_text())
+    state.update(protected_ids=["removed"], unverified_sidecars=invalid)
+    manifest.path.write_text(json.dumps(state))
+    with pytest.raises(ValueError, match="cannot safely read"):
+        AutoDeleteManifest.load(tmp_path, SCOPE)
+
+
+def test_one_repaired_sidecar_cannot_clear_other_protections(tmp_path: Path) -> None:
+    manifest = _baseline(tmp_path)
+    first, second = tmp_path / "a.jpg.xmp", tmp_path / "b.jpg.xmp"
+    for target in (first, second):
+        target.write_bytes(b"<broken")
+    manifest.record_active(
+        "removed",
+        [str(first), str(second)],
+        failed_sidecars={str(first.with_suffix("")), str(second.with_suffix(""))},
+    )
+    manifest.save()
+    manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+    first.write_bytes(b"<repaired/>")
+    manifest.record_active("removed", [str(first)])
+    manifest.save()
+    state = json.loads(manifest.path.read_text())
+    assert state["unverified_sidecars"] == {"removed": [second.name]}
+    assert state["protected_ids"] == ["removed"]
+
+    # A separate ownership dispute must survive a later repair.
+    manifest.protected_ids.add("removed")
+    manifest.save()
+    manifest = AutoDeleteManifest.load(tmp_path, SCOPE)
+    second.write_bytes(b"<repaired/>")
+    manifest.record_active("removed", [str(second)])
+    assert "removed" in manifest.protected_ids
+
+
 def test_history_and_ids_without_local_files_survive_roundtrip(tmp_path: Path) -> None:
     manifest = _baseline(tmp_path)
     old_record = manifest.files["removed"]["removed.jpg"].copy()

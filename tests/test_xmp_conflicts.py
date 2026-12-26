@@ -753,10 +753,10 @@ def test_unusable_sidecar_blocks_only_its_icloud_delete(
     unused.assert_not_called()
     expected.assert_called_once()
     assert expected.call_args.args[2] is items[1]
-    assert any(
-        str(target) in message and "Repair or remove the .xmp file" in message
-        for message in caplog.messages
+    hint = (
+        "unsupported encoding" if kind == "unknown-encoding" else "Repair or remove the .xmp file"
     )
+    assert any(str(target) in message and hint in message for message in caplog.messages)
     if before is None:
         assert target.is_symlink() and not target.exists()
     else:

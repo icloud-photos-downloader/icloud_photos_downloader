@@ -927,9 +927,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
     the same path. Writing through a different path to the same file can still
     modify all its hard links.
 
-    If you also use [`--prune-orphans`](prune-orphans-parameter), each inventory
-    keeps its own fingerprint. An XMP that cannot be parsed does not by itself
-    stop local cleanup of other files.
+    If icloudpd cannot parse an XMP during export, `--auto-delete` does
+    not use it as a new baseline for deletion. It protects the item across
+    scans, even if an older version recorded the unreadable file. Once
+    icloudpd recreates the sidecar, the usual checks apply again. Other
+    items remain eligible for cleanup. [`--prune-orphans`](prune-orphans-parameter)
+    keeps its own fingerprints and quarantine rules.
 
     When another original takes over a tracked XMP path, pruning carries the
     fingerprint over to the new original if the XMP has hard links, rendering
@@ -957,7 +960,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
     run, including simulated deletion with `--dry-run`. To unblock the item,
     repair or remove only the damaged `.xmp` file. Leave the photo or video
     in place. icloudpd recreates a missing sidecar the next time it exports
-    that item. An empty ordinary file can be filled and verified before deletion.
+    that item. If the warning says the encoding is unsupported, keep the
+    original and use your XMP editor to export a UTF-8 copy at the sidecar
+    path. An empty ordinary file can be filled and verified before deletion.
 
     A version change, updated metadata or a readable sidecar from another
     tool does not prevent deletion.

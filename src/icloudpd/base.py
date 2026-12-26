@@ -1213,7 +1213,7 @@ def download_builder(
                     if sidecars is not None:
                         sidecars.write_failed(download_path)
                         if isinstance(error, InvalidXMPError):
-                            # No write was attempted. Only the iCloud deletion must be blocked.
+                            # Keep the item in iCloud without aborting unrelated local cleanup.
                             sidecars.preserve(download_path)
                     logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
                 else:
@@ -2265,6 +2265,9 @@ def core_single_run(
                                                     in sidecars.cleanup_owners
                                                 )
                                             ],
+                                            failed_sidecars=sidecars.failed_writes
+                                            if sidecars
+                                            else (),
                                         )
                                     except (OSError, ValueError, KeyError) as error:
                                         logger.warning("Skipping auto-delete: %s", error)

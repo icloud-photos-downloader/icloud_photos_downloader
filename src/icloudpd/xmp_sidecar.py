@@ -88,18 +88,23 @@ def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] 
 class InvalidXMPError(ValueError):
     """The existing sidecar is unusable and was left untouched."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(
-            f"{reason}. Repair or remove the .xmp file. "
+    def __init__(self, reason: str, *, encoding: bool = False) -> None:
+        advice = (
+            "Keep the original and export a UTF-8 copy with your XMP editor."
+            if encoding
+            else "Repair or remove the .xmp file. "
             "icloudpd recreates missing sidecars on the next export."
         )
+        super().__init__(f"{reason}. {advice}")
 
 
 def _read_xmp_toolkit(target: Path) -> str | None:
     try:
         root = ElementTree.parse(target).getroot()
-    except (ElementTree.ParseError, LookupError, ValueError) as error:
+    except ElementTree.ParseError as error:
         raise InvalidXMPError(f"cannot parse existing XMP: {error}") from error
+    except (LookupError, ValueError) as error:
+        raise InvalidXMPError(f"unsupported encoding: {error}", encoding=True) from error
     return root.attrib.get("{adobe:ns:meta/}xmptk")
 
 
@@ -200,6 +205,11 @@ class SidecarTracker:
                 self._seen[path] = Sidecar(
                     master_id, name, digest, keep_existing, link, simulated_creation
                 )
+                if keep_existing and not known:
+                    # Only pruning knows this link. Check it before auto-delete can adopt it.
+                    if info is None or not info.st_size:
+                        raise InvalidXMPError("linked XMP sidecar has a missing or empty target")
+                    _read_xmp_toolkit(target)
                 return None if keep_existing else (master_id, content)
 
             if not previous.protected and (

@@ -9,9 +9,10 @@ import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import BinaryIO, Iterable
+from typing import BinaryIO, Collection, Iterable
 
 from icloudpd.prune import FileRecord, SidecarIndex, file_record, lock_file
+from icloudpd.xmp_sidecar import InvalidXMPError
 
 
 class AutoDeleteLockError(OSError):
@@ -56,6 +57,7 @@ class AutoDeleteManifest:
         self.active_ids: set[str] = set()
         self.absent_since: dict[str, int] = {}
         self.protected_ids: set[str] = set()
+        self._unverified_sidecars: dict[str, set[str]] = {}
         self.pending_deletions: set[str] = set()
         self._locks = ExitStack()
         self._path_owners: dict[str, str | None] | None = None
@@ -156,6 +158,19 @@ class AutoDeleteManifest:
                 ):
                     raise ValueError(f"invalid {key}")
                 setattr(self, key, set(ids))
+            # Older versions keep these owners protected even without the recovery details.
+            unverified = raw.get("unverified_sidecars", {})
+            if not isinstance(unverified, dict):
+                raise ValueError("invalid unverified sidecars")
+            for owner, names in unverified.items():
+                if owner not in self.protected_ids or not isinstance(names, list) or not names:
+                    raise ValueError("invalid unverified sidecar owner")
+                for name in names:
+                    self._local_path(name)
+                    if not name.endswith(".xmp"):
+                        raise ValueError("invalid unverified sidecar path")
+                self._unverified_sidecars[owner] = set(names)
+            self.protected_ids.difference_update(self._unverified_sidecars)
             self._recover_sidecars()
         except (OSError, ValueError, TypeError) as error:
             raise ValueError(
@@ -225,7 +240,9 @@ class AutoDeleteManifest:
     def has_previous_generation(self) -> bool:
         return self.previous_active_ids is not None
 
-    def record_active(self, asset_id: str, paths: Iterable[str]) -> None:
+    def record_active(
+        self, asset_id: str, paths: Iterable[str], *, failed_sidecars: Collection[str] = ()
+    ) -> None:
         if not asset_id:
             raise ValueError("asset ID must not be empty")
         self.active_ids.add(asset_id)
@@ -238,9 +255,21 @@ class AutoDeleteManifest:
                     # Conflicting claims must not turn a local edit into a new baseline.
                     self.protected_ids.add(asset_id)
                     continue
+                if relative.endswith(".xmp") and path.removesuffix(".xmp") in failed_sidecars:
+                    # Skipping the sidecar alone would still allow deletion of the media.
+                    self._unverified_sidecars.setdefault(asset_id, set()).add(relative)
+                    continue
                 # Never refresh a known fingerprint from a local edit during a later scan.
                 records[relative] = file_record(local_path)
                 self.invalidate_ownership()
+                self._confirm_sidecar(asset_id, relative)
+
+    def _confirm_sidecar(self, asset_id: str, relative: str) -> None:
+        pending = self._unverified_sidecars.get(asset_id)
+        if pending and relative in pending:
+            pending.remove(relative)
+            if not pending:
+                del self._unverified_sidecars[asset_id]
 
     def inherit_sidecar(self, asset_id: str, target: Path) -> bool:
         """Return whether this path was already tracked under any master."""
@@ -261,6 +290,7 @@ class AutoDeleteManifest:
             raise ValueError("unverified shared XMP sidecar")
         for owner in owners:
             self.files.setdefault(owner, {})[relative] = self.files[writer][relative]
+            self._confirm_sidecar(owner, relative)
         self.invalidate_ownership()
 
     def _recover_sidecars(self) -> None:
@@ -337,10 +367,17 @@ class AutoDeleteManifest:
                 finally:
                     Path(temporary).unlink(missing_ok=True)
             self.files.setdefault(asset_id, {})[relative] = record
+            self._confirm_sidecar(asset_id, relative)
             self.invalidate_ownership()
             return True
 
-        return write(write_content) is not None
+        try:
+            return write(write_content) is not None
+        except InvalidXMPError:
+            if expected is not None:
+                # An older version may have recorded the unreadable bytes as a baseline.
+                self._unverified_sidecars.setdefault(asset_id, set()).add(relative)
+            raise
 
     def invalidate_ownership(self) -> None:
         """Rebuild live file identities for a new cleanup pass or new tracked paths."""
@@ -364,6 +401,7 @@ class AutoDeleteManifest:
             or asset_id in self.previous_active_ids
             or asset_id in self.active_ids
             or asset_id in self.protected_ids
+            or asset_id in self._unverified_sidecars
         ):
             return set()
         paths = self.files.get(asset_id, {})
@@ -408,6 +446,7 @@ class AutoDeleteManifest:
         self.files.pop(asset_id, None)
         self.absent_since.pop(asset_id, None)
         self.protected_ids.discard(asset_id)
+        self._unverified_sidecars.pop(asset_id, None)
         self.pending_deletions.discard(asset_id)
         # Keep this pass's conservative ownership index. Rebuilding after each
         # deletion would rescan the entire mirror and could reuse a removed inode.
@@ -521,9 +560,15 @@ class AutoDeleteManifest:
             "generation": self.generation,
             "previous_active_ids": sorted(self.previous_active_ids),
             "absent_since": self.absent_since,
-            "protected_ids": sorted(self.protected_ids),
+            "protected_ids": sorted(self.protected_ids.union(self._unverified_sidecars)),
             "pending_deletions": sorted(self.pending_deletions),
         }
+        if self._unverified_sidecars:
+            payload["unverified_sidecars"] = {
+                owner: sorted(paths)
+                for owner, paths in self._unverified_sidecars.items()
+                if owner not in self.protected_ids
+            }
         fd, temporary = tempfile.mkstemp(
             prefix=".icloudpd-autodelete.", suffix=".part", dir=self.root
         )
