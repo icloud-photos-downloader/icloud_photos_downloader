@@ -2698,7 +2698,7 @@ def core_single_run(
             else:
                 return 1
         except PyiCloudFailedMFAException as error:
-            logger.info(str(error))
+            logger.error(str(error))
             dump_responses(logger.debug, captured_responses)
             if global_config.mfa_provider == MFAProvider.WEBUI:
                 update_auth_error_in_webui(status_exchange, str(error))
@@ -2711,7 +2711,7 @@ def core_single_run(
             PyiCloudAPIResponseException,
             PyiCloudConnectionErrorException,
         ) as error:
-            logger.info(error)
+            logger.error(error)
             dump_responses(logger.debug, captured_responses)
             # webui will display error and wait for password again
             if (
