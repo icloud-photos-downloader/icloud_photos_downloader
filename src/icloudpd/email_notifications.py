@@ -19,6 +19,7 @@ def send_2sa_notification(
     from_addr: str | None = None,
     webui: bool = False,
     password_needed: bool = False,
+    webui_url: str | None = None,
 ) -> None:
     """Send an email notification when 2SA is expired or the web UI waits for the password"""
     to_addr = cast(str, to_addr if to_addr is not None else smtp_email)
@@ -64,6 +65,10 @@ def send_2sa_notification(
     date = format_datetime(datetime.datetime.now(datetime.UTC))
 
     message_text = f"Hello,\n\n{reason}\n{action}"
+    url = (webui_url or "").strip()
+    if webui and url:
+        # on a line of its own, so that mail programs make exactly the address clickable
+        message_text += f"\n\n{url}"
 
     msg = f"From: {from_addr}\n" + f"To: {to_addr}\nSubject: {subj}\nDate: {date}\n\n{message_text}"
 

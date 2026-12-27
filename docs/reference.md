@@ -900,6 +900,17 @@ code 2 without doing anything. The rejected combinations are listed with each op
     ```{versionadded} 1.34.0
     ```
 
+(webui-url-parameter)=
+`--webui-url X`
+
+:   Address where you open the [web UI](webui), for example `http://nas.local:8080`. The
+    [notification email](smtp-parameter) includes it as a link when the password or code is
+    entered in the web UI. Default: no link. It doesn't change where the web server listens; see
+    [Link in the Notification Email](webui-notification-link). Global option.
+
+    ```{versionadded} 1.37.0
+    ```
+
 (webui-api-parameter)=
 `--webui-api`
 
@@ -1031,6 +1042,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
     waiting for the password (`--password-provider webui`), if `--smtp-username` or
     [`--notification-email`](notification-email-parameter) is set. When both the password and
     the code are entered in the web UI, one email is sent, before the password.
+
+    Set [`--webui-url`](webui-url-parameter) to get a link to the web UI in the email.
 
     - `--smtp-username`, `--smtp-password`: account for the SMTP server. `icloudpd` logs in
       only when both are set.
