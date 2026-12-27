@@ -14,6 +14,7 @@
 - fix: `--auto-delete` keeps the local files of an item whose `.xmp` can't be read; other items are still cleaned up
 - fix: `--username=me@example.com` and `-ume@example.com` start a user configuration like `--username me@example.com` does; the first one was refused as "unrecognized arguments", and a later one replaced the user before it instead of adding another
 - fix: with more than one `--album`, "Downloading N ..." in the log, the progress bar and the web UI count the photos of the current album; they used the total of all albums for each one, so the progress stopped before 100 % and started again
+- fix: with `--log-level error`, a run that ends because iCloud can't be reached or refuses the request, or because of a wrong two-factor code, now logs the reason; it used to end with exit code 1 and no message
 - fix: when `--auto-delete` is skipped because the Recently Deleted listing doesn't match iCloud's count, the warning now says which check failed and with which numbers (counted and listed items, a count that changed while listing, or repeated items) [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 - chore: with `--log-level debug`, a listing that ends early now logs what iCloud returned on the page where it stopped (record types) and whether asking again found an asset or failed [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 
