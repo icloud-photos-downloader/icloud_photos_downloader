@@ -485,6 +485,7 @@ def _process_all_users_once(
                 user_config.notification_email_from,
                 str(user_config.notification_script) if user_config.notification_script else None,
                 webui=global_config.mfa_provider == MFAProvider.WEBUI,
+                webui_url=global_config.webui_url,
             )
 
             # Set up password providers with proper function replacements
@@ -783,6 +784,7 @@ def notificator_builder(
     notification_script: str | None,
     webui: bool = False,
     password_needed: bool = False,
+    webui_url: str | None = None,
 ) -> None:
     try:
         if notification_script is not None:
@@ -803,6 +805,7 @@ def notificator_builder(
                 notification_email_from,
                 webui=webui,
                 password_needed=password_needed,
+                webui_url=webui_url,
             )
         else:
             pass
