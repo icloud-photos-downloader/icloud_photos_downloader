@@ -37,7 +37,7 @@ Other options: *webui*
 (login-confirmation)=
 ## Login Confirmation
 
-```{versionadded} 1.37.0
+```{versionadded} 1.38.0
 ```
 
 When the iCloud session is missing or has expired, `icloudpd` signs in again using the password from the [password providers](password-providers), and Apple immediately sends a sign-in request to your trusted devices. When `icloudpd` runs unattended, e.g., with [`--watch-with-interval`](watch-with-interval-parameter), that request arrives at an arbitrary moment, and you cannot tell whether it came from `icloudpd` or from someone else trying to sign in to your account.
