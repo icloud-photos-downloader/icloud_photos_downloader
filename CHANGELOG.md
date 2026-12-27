@@ -14,6 +14,7 @@
 - fix: unreadable XMPs and links to empty or missing files block iCloud deletion, including on retries. `--auto-delete` protects items sharing an unverified XMP and still cleans up unrelated items with `--prune-orphans`
 - fix: with `--log-level error`, a run that ends because iCloud can't be reached or refuses the request, or because of a wrong two-factor code, now logs the reason; it used to end with exit code 1 and no message
 - feat: add `--webui-url` to set the address where you open the web UI, for example `http://nas.local:8080`; the notification email then includes it as a link when the password or code is entered in the web UI
+- fix: sign-in no longer fails with `-20101` for accounts whose SRP salt starts with a zero byte [#1583](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1583)
 
 ## 1.36.2 (2026-12-12)
 
