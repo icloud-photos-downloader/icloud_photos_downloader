@@ -641,6 +641,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
     asset ID is absent from two consecutive complete scans and is present in Recently
     Deleted. The first run only initializes the safety manifest.
 
+    ```{warning}
+    Local files are deleted permanently; they are not moved to a trash folder. Run
+    with `--dry-run` first: the lines with "Would delete" show what the next run
+    deletes. Before 1.37.0, auto-delete was skipped on every run for accounts where
+    iCloud counts more items in Recently Deleted than it lists. It now runs there
+    too, so it can start deleting files after an upgrade.
+    ```
+
     With `--recent`, `--until-found`, `--album`, `--skip-created-before`,
     `--skip-created-after`, `--skip-photos`, `--skip-videos`, `--skip-screenshots`
     or `--exclude-filename`, downloads continue with a warning and auto-delete is
