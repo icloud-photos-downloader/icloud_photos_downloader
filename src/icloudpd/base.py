@@ -250,6 +250,14 @@ def update_auth_error_in_webui(status_exchange: StatusExchange, error: str) -> b
     return status_exchange.set_error(error)
 
 
+def show_failed_run_in_webui(status_exchange: StatusExchange, error: str) -> None:
+    """Say why the run failed, instead of the result of an earlier one, until the next run"""
+    progress = status_exchange.get_progress()
+    # the page hides the message behind the progress of a download that was interrupted halfway
+    progress.reset()
+    progress.photos_last_message = f"Sync failed: {error}"
+
+
 # def get_click_param_by_name(_name: str, _params: List[Parameter]) -> Optional[Parameter]:
 #     _with_password = [_p for _p in _params if _name in _p.name]
 #     if len(_with_password) == 0:
@@ -2707,6 +2715,7 @@ def core_single_run(
                 update_auth_error_in_webui(status_exchange, sign_in_error)
                 continue
             else:
+                show_failed_run_in_webui(status_exchange, sign_in_error)
                 return 1
         except PyiCloudFailedMFAException as error:
             logger.error(str(error))
@@ -2715,6 +2724,7 @@ def core_single_run(
                 update_auth_error_in_webui(status_exchange, str(error))
                 continue
             else:
+                show_failed_run_in_webui(status_exchange, str(error))
                 return 1
         except (
             PyiCloudServiceNotActivatedException,
@@ -2737,6 +2747,7 @@ def core_single_run(
             else:
                 pass
             # In single run mode, return error after webui retry attempts
+            show_failed_run_in_webui(status_exchange, str(error))
             return 1
         except (
             ChunkedEncodingError,

@@ -15,6 +15,8 @@
 - fix: with `--log-level error`, a run that ends because iCloud can't be reached or refuses the request, or because of a wrong two-factor code, now logs the reason; it used to end with exit code 1 and no message
 - feat: add `--webui-url` to set the address where you open the web UI, for example `http://nas.local:8080`; the notification email then includes it as a link when the password or code is entered in the web UI
 - fix: sign-in no longer fails with `-20101` for accounts whose SRP salt starts with a zero byte [#1583](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1583)
+- feat: `--login-confirmation webui` asks for confirmation in the Web UI before signing in to iCloud, so MFA requests only arrive when expected
+- fix: when a run fails, for example because Apple refuses the sign-in, the web UI and `--webui-api` now say why; they kept showing the result of the run before
 
 ## 1.36.2 (2026-12-12)
 
@@ -153,7 +155,6 @@
 - note: on Linux, photos dated before year 1000 now go into zero-padded year folders (e.g. `0005/01/01`), the same as on macOS and Windows
 - note: the musl binaries (and the musl wheels that contain them) need musl 1.2.5 or newer, i.e. Alpine 3.20+, since 1.32.3; this is now documented [#1400](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1400)
 - feat: add `--adp-web-access` to download from accounts with Advanced Data Protection (ADP) [#687](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/687) [#1024](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1024)
-- feat: `--login-confirmation webui` asks for confirmation in the Web UI before signing in to iCloud, so MFA requests only arrive when expected
 
 ## 1.32.3 (2026-05-29)
 
