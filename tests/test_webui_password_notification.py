@@ -172,6 +172,8 @@ class SignInFromCommandLineTestCase(TestCase):
 
         self.assertEqual(waited_for, [Status.NEED_LOGIN_CONFIRMATION, Status.NEED_PASSWORD])
         smtp().sendmail.assert_called_once()
+        email = smtp().sendmail.call_args.args[2]
+        self.assertIn("Subject: icloud_photos_downloader: Sign-in confirmation needed\n", email)
 
     def test_login_confirmation_after_an_error_does_not_notify_again(self) -> None:
         status_exchange = StatusExchange()
@@ -212,6 +214,14 @@ class NotificationTextTestCase(TestCase):
         self.assertIn("Subject: icloud_photos_downloader: Password needed\n", email)
         self.assertIn("needs the iCloud password of jdoe@example.com.\n", email)
         self.assertNotIn("run the script manually", email)
+
+    def test_login_confirmation_needed(self) -> None:
+        email = self._email(webui=True, confirmation_needed=True, webui_url="http://nas.local:8080")
+        self.assertIn("Subject: icloud_photos_downloader: Sign-in confirmation needed\n", email)
+        self.assertIn("needs to sign in to iCloud as jdoe@example.com.\n", email)
+        self.assertIn("press Start in the web UI", email)
+        self.assertNotIn("has expired", email)
+        self.assertTrue(email.endswith("\n\nhttp://nas.local:8080"))
 
     def test_code_in_webui(self) -> None:
         email = self._email(webui=True)

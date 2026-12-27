@@ -917,7 +917,8 @@ code 2 without doing anything. The rejected combinations are listed with each op
 
 :   Address where you open the [web UI](webui), for example `http://nas.local:8080`. The
     [notification email](smtp-parameter) includes it as a link when the password or code is
-    entered in the web UI. Default: no link. It doesn't change where the web server listens; see
+    entered in the web UI, or when it asks you to press *Start* there. Default: no link. It
+    doesn't change where the web server listens; see
     [Link in the Notification Email](webui-notification-link). Global option.
 
     ```{versionadded} 1.37.0
@@ -1053,7 +1054,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
     An email is sent whenever iCloud asks for a code, and whenever the [web UI](webui) starts
     waiting for the password (`--password-provider webui`), if `--smtp-username` or
     [`--notification-email`](notification-email-parameter) is set. When both the password and
-    the code are entered in the web UI, one email is sent, before the password.
+    the code are entered in the web UI, one email is sent, before the password. With
+    [`--login-confirmation webui`](login-confirmation-parameter) the email is sent when
+    *Start* is needed; another one follows only for a code that is asked for in the terminal.
 
     Set [`--webui-url`](webui-url-parameter) to get a link to the web UI in the email.
 
@@ -1078,7 +1081,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Path to a script that is run, without arguments, whenever iCloud asks for a
     two-factor authentication code, before `icloudpd` waits for the code. With
     `--password-provider webui` it is also run before the [web UI](webui) waits for the
-    password; if the code is entered in the web UI too, it is not run again for the code.
+    password; if the code is entered in the web UI too, it is not run again for the code. With
+    [`--login-confirmation webui`](login-confirmation-parameter) it is run when *Start* is
+    needed, and again only for a code that is asked for in the terminal.
 
 (skip-created-before-parameter)=
 `--skip-created-before X`

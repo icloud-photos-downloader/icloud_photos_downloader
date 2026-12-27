@@ -95,11 +95,11 @@ def authenticator(
     def confirmed_password_provider(
         username: str, valid_password: List[str], login_confirmed: List[bool]
     ) -> str | None:
-        # PyiCloudService asks for the password only when a fresh login is needed,
-        # so this is the last moment before credentials are sent to Apple
-        if not login_confirmed:
-            request_login_confirmation_web(logger, status_exchange, username, notificator)
-            login_confirmed.append(True)
+        # PyiCloudService asks for the password only when a fresh login is needed, so this is the
+        # last moment before credentials are sent to Apple. It asks once for every login, also
+        # when the session expires during the run, so one confirmation never covers two of them
+        request_login_confirmation_web(logger, status_exchange, username, notificator)
+        login_confirmed.append(True)
         return password_provider(username, valid_password)
 
     try:
@@ -128,20 +128,14 @@ def authenticator(
             _, writer = _pair
             writer(username, valid_password[0])
 
-    def notify_mfa_required(**kwargs: bool) -> None:
-        if login_confirmed:
-            # user was notified before sign-in and is waiting for the MFA prompt now
-            logger.debug("Sign-in was confirmed in WebUI, skipping notification")
-        else:
-            notificator(**kwargs)
-
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        # Whoever just entered the password in the web UI was notified before that, and gets
-        # the form for the code in the same place
+        # Whoever just pressed Start or entered the password in the web UI was notified before
+        # that, and gets the form for the code in the same place
         password_from_webui = password_sources[-1:] == [PasswordProvider.WEBUI.value]
-        if not (password_from_webui and mfa_provider == MFAProvider.WEBUI):
-            notify_mfa_required()
+        used_webui = bool(login_confirmed) or password_from_webui
+        if not (used_webui and mfa_provider == MFAProvider.WEBUI):
+            notificator()
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
         else:
@@ -150,7 +144,7 @@ def authenticator(
     elif icloud.requires_2sa:
         logger.info("Two-step authentication is required (2sa)")
         # The code is only asked for in the terminal, also with --mfa-provider webui
-        notify_mfa_required(webui=False)
+        notificator(webui=False)
         request_2sa(icloud, logger)
 
     if adp_web_access:
@@ -174,7 +168,7 @@ def request_login_confirmation_web(
     # An error means that sign-in is retried right after an attempt in the web UI, so nobody has
     # to be called
     if status_exchange.get_error() is None:
-        notificator(webui=True)
+        notificator(webui=True, confirmation_needed=True)
 
     # wait for input
     while not status_exchange.replace_status(Status.LOGIN_CONFIRMED, Status.NO_INPUT_NEEDED):

@@ -45,11 +45,11 @@ When the iCloud session is missing or has expired, `icloudpd` signs in again usi
 With [`--login-confirmation webui`](login-confirmation-parameter), `icloudpd` does not contact Apple with your credentials until you allow it:
 
 1. `icloudpd` finds that a fresh sign-in is needed and shows *Session for &lt;user&gt; expired. Start sign-in?* in the [Web UI](webui)
-1. Notifications are sent the same way as for expired MFA ([email](smtp-parameter) and/or [script](notification-script-parameter))
+1. You are notified that *Start* is needed, by [email](smtp-parameter) and/or [script](notification-script-parameter)
 1. `icloudpd` waits until you press *Start*
 1. Only then does `icloudpd` read the password, sign in, and continue with the usual MFA flow
 
-As a result, a sign-in request from Apple only arrives right after you press *Start*. Since you have just been notified and are at the Web UI, no second notification is sent when Apple then asks for the MFA code. A valid session is used as before, without asking for confirmation.
+As a result, a sign-in request from Apple only arrives right after you press *Start*. With [`--mfa-provider webui`](mfa-provider-parameter) no second notification is sent when Apple then asks for the MFA code, since you are already at the Web UI; when the code is asked for in the terminal, you are notified again. One *Start* allows one sign-in: if the session expires while `icloudpd` is downloading, it asks again. A valid session is used as before, without asking for confirmation.
 
 The web server is started automatically when this option is used.
 

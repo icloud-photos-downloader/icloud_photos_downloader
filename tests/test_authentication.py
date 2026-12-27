@@ -573,6 +573,7 @@ class AuthenticationTestCase(TestCase):
         password_reader: Callable[[str], str | None],
         notificator: Callable[[], None],
         cookie_dir: str,
+        mfa_provider: MFAProvider = MFAProvider.CONSOLE,
     ) -> "_BackgroundCall[PyiCloudService]":
         return _BackgroundCall(
             partial(
@@ -580,7 +581,7 @@ class AuthenticationTestCase(TestCase):
                 logger,
                 "com",
                 {"test": (password_reader, dummy_password_writter)},
-                MFAProvider.CONSOLE,
+                mfa_provider,
                 status_exchange,
                 "jdoe@gmail.com",
                 notificator,
@@ -718,7 +719,51 @@ class AuthenticationTestCase(TestCase):
         password_reader.assert_not_called()
         notificator.assert_not_called()
 
-    def _assert_login_confirmation_notifies_once(self, cassette: str, mfa_request: str) -> None:
+    def test_login_confirmation_webui_session_expires_during_the_run(self) -> None:
+        """download.py signs in again with the same service; one Start is good for one sign-in"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        cookie_dir = os.path.join(base_dir, "cookie")
+
+        for dir in [base_dir, cookie_dir]:
+            recreate_path(dir)
+
+        status_exchange = StatusExchange()
+        password_reader = mock.Mock(return_value="dummy")
+        notificator = mock.Mock()
+
+        with vcr.use_cassette(os.path.join(self.vcr_path, "auth_non_2fa.yml")):
+            background = self._login_confirmation_authenticator(
+                setup_logger(), status_exchange, password_reader, notificator, cookie_dir
+            )
+            background.wait_for_status(status_exchange, Status.NEED_LOGIN_CONFIRMATION)
+            self.assertTrue(status_exchange.confirm_login())
+            icloud = background.join()
+
+        for expired in (1, 2):
+            with (
+                self.subTest(expired=expired),
+                mock.patch.object(
+                    icloud,
+                    "_validate_token",
+                    side_effect=PyiCloudAPIResponseException("Invalid authentication token", "421"),
+                ),
+                mock.patch.object(icloud, "_authenticate_srp") as send_password,
+                mock.patch.object(icloud, "_authenticate_with_token"),
+            ):
+                again = _BackgroundCall(icloud.authenticate)
+                again.wait_for_status(status_exchange, Status.NEED_LOGIN_CONFIRMATION)
+                send_password.assert_not_called()
+                self.assertEqual(expired, password_reader.call_count, "passwords read")
+                self.assertEqual(expired + 1, notificator.call_count, "notifications")
+
+                self.assertTrue(status_exchange.confirm_login())
+                again.join()
+                send_password.assert_called_once_with("dummy")
+
+    def _login_confirmation_notifications(
+        self, cassette: str, mfa_request: str, mfa_provider: MFAProvider
+    ) -> "list[mock._Call]":
+        """The notifications of a sign-in that needs a code, the first one being for Start"""
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[1][3])
         cookie_dir = os.path.join(base_dir, "cookie")
 
@@ -734,23 +779,43 @@ class AuthenticationTestCase(TestCase):
             vcr.use_cassette(os.path.join(self.vcr_path, cassette)),
         ):
             background = self._login_confirmation_authenticator(
-                setup_logger(), status_exchange, password_reader, notificator, cookie_dir
+                setup_logger(),
+                status_exchange,
+                password_reader,
+                notificator,
+                cookie_dir,
+                mfa_provider,
             )
             background.wait_for_status(status_exchange, Status.NEED_LOGIN_CONFIRMATION)
-            notificator.assert_called_once()
+            notificator.assert_called_once_with(webui=True, confirmation_needed=True)
 
             self.assertTrue(status_exchange.confirm_login())
             background.join()
 
-        # MFA is requested right after the user confirmed sign-in, so there is no second notification
         request_mfa.assert_called_once()
-        notificator.assert_called_once()
+        return notificator.call_args_list
 
-    def test_login_confirmation_webui_notifies_once_for_2fa(self) -> None:
-        self._assert_login_confirmation_notifies_once("auth_requires_2fa.yml", "request_2fa")
+    def test_login_confirmation_webui_notifies_once_for_2fa_in_webui(self) -> None:
+        """The form for the code comes up where Start was pressed"""
+        notifications = self._login_confirmation_notifications(
+            "auth_requires_2fa.yml", "request_2fa_web", MFAProvider.WEBUI
+        )
+        self.assertEqual(1, len(notifications))
 
-    def test_login_confirmation_webui_notifies_once_for_2sa(self) -> None:
-        self._assert_login_confirmation_notifies_once("2sa_flow_valid_code.yml", "request_2sa")
+    def test_login_confirmation_webui_notifies_again_for_2fa_in_console(self) -> None:
+        notifications = self._login_confirmation_notifications(
+            "auth_requires_2fa.yml", "request_2fa", MFAProvider.CONSOLE
+        )
+        self.assertEqual([mock.call()], notifications[1:])
+
+    def test_login_confirmation_webui_notifies_again_for_2sa(self) -> None:
+        """The code for 2SA is asked for in the terminal with every MFA provider"""
+        for mfa_provider in MFAProvider:
+            with self.subTest(mfa_provider=mfa_provider):
+                notifications = self._login_confirmation_notifications(
+                    "2sa_flow_valid_code.yml", "request_2sa", mfa_provider
+                )
+                self.assertEqual([mock.call(webui=False)], notifications[1:])
 
     def test_login_confirmation_webui_cli_absent_session(self) -> None:
         base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])

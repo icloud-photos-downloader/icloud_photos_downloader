@@ -246,8 +246,24 @@ def log_sign_in_hints(
     )
 
 
+# Apple's answer can be a whole HTML page; the log has it in full
+MAX_WEBUI_ERROR_LENGTH = 300
+
+
+def error_for_webui(status_exchange: StatusExchange, error: str) -> str:
+    """The error without the Apple ID, which --webui-api doesn't give away, and not too long"""
+    username = status_exchange.get_current_user()
+    if username:
+        # before cutting, which could leave a part of it; Apple may answer in another case
+        error = re.sub(re.escape(username), "***", error, flags=re.IGNORECASE)
+    error = " ".join(error.split())
+    if len(error) > MAX_WEBUI_ERROR_LENGTH:
+        error = error[: MAX_WEBUI_ERROR_LENGTH - 1].rstrip() + "…"
+    return error
+
+
 def update_auth_error_in_webui(status_exchange: StatusExchange, error: str) -> bool:
-    return status_exchange.set_error(error)
+    return status_exchange.set_error(error_for_webui(status_exchange, error))
 
 
 def show_failed_run_in_webui(status_exchange: StatusExchange, error: str) -> None:
@@ -255,7 +271,7 @@ def show_failed_run_in_webui(status_exchange: StatusExchange, error: str) -> Non
     progress = status_exchange.get_progress()
     # the page hides the message behind the progress of a download that was interrupted halfway
     progress.reset()
-    progress.photos_last_message = f"Sync failed: {error}"
+    progress.photos_last_message = f"Sync failed: {error_for_webui(status_exchange, error)}"
 
 
 # def get_click_param_by_name(_name: str, _params: List[Parameter]) -> Optional[Parameter]:
@@ -800,6 +816,7 @@ def notificator_builder(
     webui: bool = False,
     password_needed: bool = False,
     webui_url: str | None = None,
+    confirmation_needed: bool = False,
 ) -> None:
     try:
         if notification_script is not None:
@@ -821,12 +838,18 @@ def notificator_builder(
                 webui=webui,
                 password_needed=password_needed,
                 webui_url=webui_url,
+                confirmation_needed=confirmation_needed,
             )
         else:
             pass
     except Exception as error:
         logger.error(
-            "Notification of the required %s failed", "password" if password_needed else "MFA"
+            "Notification of the required %s failed",
+            "sign-in confirmation"
+            if confirmation_needed
+            else "password"
+            if password_needed
+            else "MFA",
         )
         logger.debug(error)
 
