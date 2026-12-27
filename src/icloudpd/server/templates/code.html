@@ -10,7 +10,7 @@
         {% endif %}
         <div class="col-12 mb-3">
           <label for="code" class="form-label">Two-Factor code for {{ current_user if current_user else 'iCloud account' }}</label>
-          <input type="text" class="form-control" id="code" name="code" placeholder="Enter Two-Factor Code">
+          <input type="text" class="form-control" id="code" name="code" placeholder="Enter Two-Factor Code" required>
         </div>
         <div class="col-12">
             <button type="submit" class="btn btn-primary">Submit</button>
