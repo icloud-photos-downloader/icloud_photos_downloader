@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: on Windows, `--xmp-sidecar` wrote no `.xmp` for a photo dated before 1970 (a scanned photo) and warned "Could not render XMP sidecar"; on all systems, a creation date in iCloud that can't be represented is now left out of the `.xmp` instead of preventing it
+
 ## 1.37.0 (2026-12-27)
 
 - behavior change: **`--auto-delete` can start deleting local files on accounts where it was skipped until now.** When iCloud counts more items in Recently Deleted than it lists, every run ended with "Skipping auto-delete: incomplete or changing Recently Deleted listing"; this is fixed, so auto-delete now does its work there. Local files of photos you deleted from iCloud in the meantime are then **deleted permanently, not moved to a trash folder**, some possibly on the first run after upgrading and others one complete run later. If you don't want that, remove `--auto-delete` before you upgrade. To check first, run your usual command with 1.37.0 and `--dry-run`: the lines with "Would delete" show what the next run deletes. Do that again after the first normal run, because more files can be due by then. The safety rules are the same: only files icloudpd tracked and that haven't changed, of photos that were missing from two complete runs in a row and that iCloud lists in Recently Deleted. Files of items iCloud doesn't list are kept [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
