@@ -31,7 +31,7 @@ def _int_to_bytes(value: int, length: int | None = None) -> bytes:
 
 def _expected_srp_proofs(
     username: str,
-    password: str,
+    input_text: str,
     protocol: str,
     salt: bytes,
     iterations: int,
@@ -42,12 +42,12 @@ def _expected_srp_proofs(
     n_val, g_val = pysrp.get_ng(pysrp.NG_2048, None, None)
     n_len = len(_int_to_bytes(n_val))
 
-    pw_hash = hashlib.sha256(password.encode())
-    pw_digest = pw_hash.hexdigest().encode() if protocol == "s2k_fo" else pw_hash.digest()
-    derived_pw = hashlib.pbkdf2_hmac("sha256", pw_digest, salt, iterations, 32)
+    initial_hash = hashlib.sha256(input_text.encode())
+    kdf_input = initial_hash.hexdigest().encode() if protocol == "s2k_fo" else initial_hash.digest()
+    derived_bytes = hashlib.pbkdf2_hmac("sha256", kdf_input, salt, iterations, 32)
 
-    # RFC 5054 with no_username_in_x: x = H(salt | H(":" | derived_pw)) using raw salt bytes
-    x_val = _int_from_bytes(_sha256(salt, _sha256(b":" + derived_pw)))
+    # RFC 5054 with no_username_in_x: x = H(salt | H(":" | derived_bytes)) using raw salt bytes
+    x_val = _int_from_bytes(_sha256(salt, _sha256(b":" + derived_bytes)))
     v_val = pow(g_val, x_val, n_val)
     k_val = _int_from_bytes(_sha256(_int_to_bytes(n_val, n_len), _int_to_bytes(g_val, n_len)))
 
@@ -86,7 +86,7 @@ class SrpLeadingZeroSaltTestCase(TestCase):
 
     def test_authenticate_srp_preserves_leading_zero_salt_bytes(self) -> None:
         username = "jdoe@example.com"
-        password = "correct-horse-battery-staple"
+        input_text = "correct-horse-battery-staple"
         iterations = 1000
         server_b_priv = 0x123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0
 
@@ -116,7 +116,7 @@ class SrpLeadingZeroSaltTestCase(TestCase):
                         a_bytes = base64.b64decode(payload["a"])
                         b_bytes, exp_m1, exp_m2 = _expected_srp_proofs(
                             username=username,
-                            password=password,
+                            input_text=input_text,
                             protocol=_protocol,
                             salt=_salt,
                             iterations=iterations,
@@ -171,6 +171,6 @@ class SrpLeadingZeroSaltTestCase(TestCase):
                     session_data={},
                 )
 
-                PyiCloudService._authenticate_srp(service, password)  # type: ignore[arg-type]
+                PyiCloudService._authenticate_srp(service, input_text)  # type: ignore[arg-type]
                 self.assertEqual(received["m1"], expected["m1"])
                 self.assertEqual(received["m2"], expected["m2"])
