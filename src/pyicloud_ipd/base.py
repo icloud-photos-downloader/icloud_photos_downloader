@@ -17,7 +17,9 @@ from threading import Event
 from typing import Any, Callable, Dict, Generator, List, Mapping, NamedTuple, Sequence
 from uuid import uuid1, uuid4
 
-import srp
+# Use the pure-Python backend: srp._ctsrp converts the salt through an OpenSSL
+# BIGNUM, dropping leading 0x00 bytes and breaking SRP sign-in (#1583).
+import srp._pysrp as srp
 from requests import PreparedRequest, Request, Response
 
 from foundation.core import compose, constant, identity
