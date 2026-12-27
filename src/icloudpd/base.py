@@ -63,7 +63,7 @@ from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, truncate_middle
-from icloudpd.xmp_sidecar import SidecarTracker, generate_xmp_file
+from icloudpd.xmp_sidecar import InvalidXMPError, SidecarTracker, generate_xmp_file
 from pyicloud_ipd.asset_version import add_suffix_to_filename, calculate_version_filename
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
@@ -1232,6 +1232,9 @@ def download_builder(
                 except (OSError, ValueError) as error:
                     if sidecars is not None:
                         sidecars.write_failed(download_path)
+                        if isinstance(error, InvalidXMPError):
+                            # Keep the item in iCloud without aborting unrelated local cleanup.
+                            sidecars.preserve(download_path)
                     logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
                 else:
                     if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
@@ -2108,7 +2111,10 @@ def core_single_run(
                         and (sidecars is None or not deleting_from_icloud)
                     ):
                         sidecars = SidecarTracker(
-                            logger, dry_run=user_config.dry_run, prune=prune_snapshot
+                            logger,
+                            dry_run=user_config.dry_run,
+                            prune=prune_snapshot,
+                            auto_delete=auto_delete_manifest,
                         )
 
                     if user_config.skip_photos or user_config.skip_videos:
@@ -2279,6 +2285,9 @@ def core_single_run(
                                                     in sidecars.cleanup_owners
                                                 )
                                             ],
+                                            failed_sidecars=sidecars.failed_writes
+                                            if sidecars
+                                            else (),
                                         )
                                     except (OSError, ValueError, KeyError) as error:
                                         logger.warning("Skipping auto-delete: %s", error)

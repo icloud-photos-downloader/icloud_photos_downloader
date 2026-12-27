@@ -19,6 +19,7 @@ from foundation import version_info
 from pyicloud_ipd.version_size import AssetVersionSize
 
 if TYPE_CHECKING:
+    from icloudpd.autodelete_manifest import AutoDeleteManifest
     from icloudpd.prune import FileRecord, PruneSnapshot
 
 exif_tool = None
@@ -63,6 +64,7 @@ class Sidecar(NamedTuple):
     digest: bytes
     protected: bool = False
     link: tuple[int, int] | None = None
+    simulated_creation: bool = False
 
 
 def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] | None]:
@@ -81,6 +83,29 @@ def _sidecar_stat(target: Path) -> tuple[os.stat_result | None, tuple[int, int] 
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"unsafe XMP destination {target}")
     return info, link
+
+
+class InvalidXMPError(ValueError):
+    """The existing sidecar is unusable and was left untouched."""
+
+    def __init__(self, reason: str, *, encoding: bool = False) -> None:
+        advice = (
+            "Keep the original and export a UTF-8 copy with your XMP editor."
+            if encoding
+            else "Repair or remove the .xmp file. "
+            "icloudpd recreates missing sidecars on the next export."
+        )
+        super().__init__(f"{reason}. {advice}")
+
+
+def _read_xmp_toolkit(target: Path) -> str | None:
+    try:
+        root = ElementTree.parse(target).getroot()
+    except ElementTree.ParseError as error:
+        raise InvalidXMPError(f"cannot parse existing XMP: {error}") from error
+    except (LookupError, ValueError) as error:
+        raise InvalidXMPError(f"unsupported encoding: {error}", encoding=True) from error
+    return root.attrib.get("{adobe:ns:meta/}xmptk")
 
 
 def verified_fingerprint(target: Path, writer: Sidecar) -> FileRecord:
@@ -104,10 +129,12 @@ class SidecarTracker:
         dry_run: bool,
         *,
         prune: PruneSnapshot | None = None,
+        auto_delete: AutoDeleteManifest | None = None,
     ) -> None:
         self.logger = logger
         self.dry_run = dry_run
         self.prune = prune
+        self.auto_delete = auto_delete
         self._seen: dict[str, Sidecar] = {}
         self._conflicts: set[str] = set()
         self.failed_writes: set[str] = set()
@@ -124,30 +151,65 @@ class SidecarTracker:
         keep_existing: bool = False,
     ) -> tuple[str, bytes] | None:
         """Return the original owner and bytes to install now, or None to leave the file alone."""
-        if path in self.failed_writes:
-            return None
         target = Path(path + ".xmp")
+        content = None
+        if path not in self.failed_writes:
+            try:
+                content = render_xmp(record, size)
+            except Exception as error:
+                self.write_failed(path)
+                self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
         try:
-            content = render_xmp(record, size)
-        except Exception as error:
-            self.write_failed(path)
-            self.logger.warning("Could not render XMP sidecar %s: %s", target, error)
-            return None
-
-        try:
+            previous = self._seen.get(path)
+            info, link = _sidecar_stat(target) if previous is None else (None, previous.link)
+            # A failed render still references this path. A previous dispute
+            # also needs resolving after the extra hard link is removed.
+            inherit = (
+                content is None
+                or (
+                    (self.auto_delete is not None or keep_existing)
+                    and link is not None
+                    and not target.is_symlink()
+                )
+                or (
+                    self.auto_delete is not None
+                    and info is not None
+                    and master_id in self.auto_delete.protected_ids
+                )
+            )
+            tracked = None
+            known = True
+            # Check both inventories even if one reports conflicting fingerprints.
+            try:
+                if self.prune is not None and (inherit or (info is not None and not keep_existing)):
+                    tracked = self.prune.tracked_sidecar(master_id, target, inherit=inherit)
+            finally:
+                if inherit and self.auto_delete is not None:
+                    known = self.auto_delete.inherit_sidecar(master_id, target)
+            if content is None:
+                return None
+            if not known and tracked is not None:
+                # Only pruning may know the link on the first auto-delete run.
+                keep_existing = True
             name = record.get("recordName")
             if not isinstance(name, str) or not name:
                 raise ValueError("missing asset record name")
             digest = hashlib.sha256(content).digest()
-            previous = self._seen.get(path)
             if previous is None:
-                info, link = (None, None) if keep_existing else _sidecar_stat(target)
                 # A stale pruning fingerprint schedules an update without blocking the export.
-                if self.prune is not None and info is not None:
-                    tracked = self.prune.tracked_sidecar(master_id, target)
-                    if tracked is not None and digest.hex() != tracked["sha256"]:
-                        self.cleanup_owners[path] = {master_id}
-                self._seen[path] = Sidecar(master_id, name, digest, keep_existing, link)
+                if not keep_existing and tracked is not None and digest.hex() != tracked["sha256"]:
+                    self.cleanup_owners[path] = {master_id}
+                simulated_creation = (
+                    self.dry_run and link is None and (info is None or not info.st_size)
+                )
+                self._seen[path] = Sidecar(
+                    master_id, name, digest, keep_existing, link, simulated_creation
+                )
+                if keep_existing and not known:
+                    # Only pruning knows this link. Check it before auto-delete can adopt it.
+                    if info is None or not info.st_size:
+                        raise InvalidXMPError("linked XMP sidecar has a missing or empty target")
+                    _read_xmp_toolkit(target)
                 return None if keep_existing else (master_id, content)
 
             if not previous.protected and (
@@ -206,18 +268,32 @@ class SidecarTracker:
             if path in self._conflicts or path in self.failed_writes:
                 return False
             previous = self._seen.get(path)
-            if (
-                previous is None
-                or self.dry_run
-                or (previous.protected and path not in self._deleted_exports)
-            ):
+            if previous is None:
                 continue
+            target = Path(path + ".xmp")
             try:
-                verified_fingerprint(Path(path + ".xmp"), previous)
+                if self.dry_run or (previous.protected and path not in self._deleted_exports):
+                    # Third-party edits are allowed, but the file must still be readable.
+                    info, link = _sidecar_stat(target)
+                    if info is None or not info.st_size:
+                        if previous.simulated_creation and link is None:
+                            continue
+                        if info is None and link is None:
+                            raise ValueError("missing XMP sidecar")
+                        raise InvalidXMPError("missing or empty XMP sidecar")
+                    toolkit = _read_xmp_toolkit(target)
+                    if toolkit and toolkit.startswith("icloudpd"):
+                        # A restore can replace a third-party file with an older export.
+                        if previous.protected:
+                            verified_fingerprint(target, previous)
+                    elif self.dry_run:
+                        self.preserve(path)
+                else:
+                    verified_fingerprint(target, previous)
             except (OSError, ValueError) as error:
                 self.write_failed(path)
                 self.logger.warning(
-                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", path, error
+                    "Cannot verify XMP sidecar %s before iCloud deletion: %s", target, error
                 )
                 return False
         return True
@@ -243,31 +319,19 @@ def generate_xmp_file(
     asset_record: dict[str, Any] | bytes,
     dry_run: bool,
     version_size: AssetVersionSize,
-    write_content: Callable[[bytes], None] | None = None,
+    write_content: Callable[[bytes], bool] | None = None,
 ) -> bytes | None:
-    """Return the exact bytes written, or None when the sidecar was left alone."""
+    """Return the bytes written or None for a skipped write. Fail on unreadable XMPs."""
     sidecar_path: str = download_path + ".xmp"
     info, link = _sidecar_stat(Path(sidecar_path))
     if link is not None and (info is None or not info.st_size):
-        # A dangling or empty link has no writer we can identify.
-        return None
+        raise InvalidXMPError("linked XMP sidecar has a missing or empty target")
 
-    can_write_file: bool = True
     if info is not None and info.st_size != 0:
-        can_write_file = False
-        try:
-            root = ElementTree.parse(sidecar_path).getroot()
-            xmptk_value = root.attrib.get("{adobe:ns:meta/}xmptk")
-            from foundation.string_utils import startswith
-
-            starts_with_icloudpd = startswith("icloudpd")
-
-            if not xmptk_value or not starts_with_icloudpd(xmptk_value):
-                logger.info(f"Not overwriting XMP file {sidecar_path} created by {xmptk_value}")
-            else:
-                can_write_file = True
-        except ElementTree.ParseError as e:
-            logger.info(f"Not overwriting XMP file {sidecar_path} due to parser error: {e}")
+        xmptk_value = _read_xmp_toolkit(Path(sidecar_path))
+        if not xmptk_value or not xmptk_value.startswith("icloudpd"):
+            logger.info(f"Not overwriting XMP file {sidecar_path} created by {xmptk_value}")
+            return None
 
     # decode asset record fields
     # for k in asset_record['fields']:
@@ -281,7 +345,7 @@ def generate_xmp_file(
     #                 asset_record["fields"][k]['decoded'] = base64.b64decode(asset_record['fields'][k]['value']).decode("utf-8")
     # json.dump(asset_record["fields"],         open(download_path + ".ar.json", "w"),         indent=4,        default=str,        sort_keys=True)
 
-    if not can_write_file or dry_run:
+    if dry_run:
         return None
 
     if isinstance(asset_record, bytes):
@@ -296,8 +360,8 @@ def generate_xmp_file(
     # Let the caller distinguish an actual I/O failure from a preserved sidecar.
     if write_content is None:
         Path(sidecar_path).write_bytes(content)
-    else:
-        write_content(content)
+    elif not write_content(content):
+        return None
     return content
 
 
