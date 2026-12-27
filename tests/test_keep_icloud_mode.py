@@ -478,6 +478,7 @@ class KeepICloudModeTestCases(TestCase):
         extra_params: List[str],
         files_to_download: List[Tuple[str, str]] | None = None,
         skip_live_photos: bool = False,
+        keep_days: int = 0,
     ) -> Tuple[str, Any]:
         with mock.patch("datetime.datetime", wraps=datetime.datetime) as dt_mock:
             mock_now = datetime.datetime(2018, 7, 31, tzinfo=datetime.UTC)
@@ -502,7 +503,7 @@ class KeepICloudModeTestCases(TestCase):
                     "--threads-num",
                     "1",
                     "--keep-icloud-recent-days",
-                    "0",
+                    str(keep_days),
                     *extra_params,
                 ],
             )
@@ -744,6 +745,104 @@ class KeepICloudModeTestCases(TestCase):
         self.assertEqual(result.exit_code, 0)
 
 
+    def _init_with_favorites(self) -> Any:
+        """IMG_7409 is a favorite, IMG_7408 has no isFavorite field, IMG_7407 is not"""
+        original_init = PhotoAsset.__init__
+
+        def init(self_: PhotoAsset, master_record: Any, asset_record: Any) -> None:
+            original_init(self_, master_record, asset_record)
+            if self_.filename == "IMG_7409.JPG":
+                self_._asset_record["fields"]["isFavorite"] = {"value": 1, "type": "INT64"}
+            elif self_.filename == "IMG_7408.JPG":
+                self_._asset_record["fields"].pop("isFavorite", None)
+
+        return init
+
+    def test_keep_icloud_favorites_keeps_favorite_and_unknown(self) -> None:
+        """Favorites survive --keep-icloud-recent-days; unknown favorite state is kept too"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        with mock.patch.object(PhotoAsset, "__init__", self._init_with_favorites()):
+            _, result = self._run_keep_recent_days_0(
+                base_dir, LIVE_PHOTOS_ON_DISK, ["--keep-icloud-favorites"]
+            )
+        self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
+        self.assertIn("Skipping deletion of IMG_7409.JPG as it is a favorite", result.output)
+        self.assertNotIn("Deleted IMG_7408.JPG in iCloud", result.output)
+        self.assertIn(
+            "Not deleting IMG_7408.JPG from iCloud: it is not known whether it is a favorite",
+            result.output,
+        )
+        self.assertIn("Deleted IMG_7407.JPG in iCloud", result.output)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_keep_icloud_favorites_older_than_keep_days(self) -> None:
+        """A favorite older than --keep-icloud-recent-days X (X > 0) is still kept"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        with mock.patch.object(PhotoAsset, "__init__", self._init_with_favorites()):
+            # the helper runs 10 days after 2018-07-31, so every asset is
+            # older than the 5-day period and would be deleted without the
+            # favorites exemption
+            _, result = self._run_keep_recent_days_0(
+                base_dir, LIVE_PHOTOS_ON_DISK, ["--keep-icloud-favorites"], keep_days=5
+            )
+        self.assertNotIn(
+            "Skipping deletion of IMG_7409.JPG as it is within the "
+            "keep_icloud_recent_days period",
+            result.output,
+        )
+        self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
+        self.assertIn("Skipping deletion of IMG_7409.JPG as it is a favorite", result.output)
+        self.assertNotIn("Deleted IMG_7408.JPG in iCloud", result.output)
+        self.assertIn("Deleted IMG_7407.JPG in iCloud", result.output)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_keep_icloud_favorites_dry_run(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        with mock.patch.object(PhotoAsset, "__init__", self._init_with_favorites()):
+            _, result = self._run_keep_recent_days_0(
+                base_dir, LIVE_PHOTOS_ON_DISK, ["--keep-icloud-favorites", "--dry-run"]
+            )
+        self.assertNotIn("[DRY RUN] Would delete IMG_7409.JPG", result.output)
+        self.assertNotIn("[DRY RUN] Would delete IMG_7408.JPG", result.output)
+        self.assertIn("[DRY RUN] Would delete IMG_7407.JPG", result.output)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_favorite_deleted_when_keep_icloud_favorites_off(self) -> None:
+        """Without the option, a favorite is deleted like any other asset"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        with mock.patch.object(PhotoAsset, "__init__", self._init_with_favorites()):
+            _, result = self._run_keep_recent_days_0(base_dir, LIVE_PHOTOS_ON_DISK, [])
+        self.assertIn("Deleted IMG_7409.JPG in iCloud", result.output)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_keep_icloud_favorites_rejected_with_delete_after_download(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        _, result = run_icloudpd_test(
+            self.assertEqual,
+            self.root_path,
+            base_dir,
+            "listing_photos_keep_icloud_recent_days.yml",
+            [],
+            [],
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--no-progress-bar",
+                "--threads-num",
+                "1",
+                "--keep-icloud-favorites",
+                "--delete-after-download",
+            ],
+        )
+        self.assertIn(
+            "--keep-icloud-favorites and --delete-after-download should not be used together",
+            result.output,
+        )
+        self.assertEqual(result.exit_code, 2)
+
+
 class KeepICloudRecentDaysWarningsTestCase(TestCase):
     def warnings(
         self,
@@ -751,17 +850,29 @@ class KeepICloudRecentDaysWarningsTestCase(TestCase):
         recent: int | None,
         until_found: int | None,
         skip_live_photos: bool = False,
+        keep_icloud_favorites: bool = False,
     ) -> List[str]:
         config = SimpleNamespace(
             keep_icloud_recent_days=keep,
             recent=recent,
             until_found=until_found,
             skip_live_photos=skip_live_photos,
+            keep_icloud_favorites=keep_icloud_favorites,
         )
         return keep_icloud_recent_days_warnings(config)  # type: ignore[arg-type]
 
     def test_no_warning_without_keep_icloud_recent_days(self) -> None:
         self.assertEqual([], self.warnings(None, 10, 5, skip_live_photos=True))
+
+    def test_warns_for_favorites_without_keep_icloud_recent_days(self) -> None:
+        self.assertEqual(
+            [
+                "--keep-icloud-favorites is used without --keep-icloud-recent-days: it only "
+                "exempts favorites from --keep-icloud-recent-days deletion, so it has no effect",
+            ],
+            self.warnings(None, None, None, keep_icloud_favorites=True),
+        )
+        self.assertEqual([], self.warnings(0, None, None, keep_icloud_favorites=True))
 
     def test_no_warning_without_recent_or_until_found(self) -> None:
         self.assertEqual([], self.warnings(0, None, None))
@@ -821,3 +932,18 @@ class HasAssetDateTestCase(TestCase):
                 asset = PhotoAsset({"fields": {}}, {"fields": {"assetDate": {"value": value}}})
                 self.assertEqual(datetime.datetime.fromtimestamp(0), asset.asset_date)
                 self.assertFalse(asset.has_asset_date)
+
+
+class IsFavoriteTestCase(TestCase):
+    def test_is_favorite(self) -> None:
+        for fields, expected in [
+            ({"isFavorite": {"value": 1}}, True),
+            ({"isFavorite": {"value": 0}}, False),
+            ({}, None),
+            ({"isFavorite": {}}, None),
+            ({"isFavorite": {"value": None}}, None),
+            ({"isFavorite": {"value": 2}}, None),
+        ]:
+            with self.subTest(fields=fields):
+                asset = PhotoAsset({"fields": {}}, {"fields": fields})
+                self.assertEqual(expected, asset.is_favorite)

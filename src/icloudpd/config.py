@@ -64,6 +64,7 @@ class _DefaultConfig:
     temp_suffix: str = ".part"
     xmp_sidecar_only: bool = False
     ignore_indexing_state: bool = False
+    keep_icloud_favorites: bool = False
 
 
 @dataclass(kw_only=True)
