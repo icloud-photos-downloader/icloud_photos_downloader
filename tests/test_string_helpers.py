@@ -70,7 +70,7 @@ class ParseTimestampeOrTimeDeltaTestCase(TestCase):
     def test_aware_311plus(self) -> None:
         #  short
         assert parse_timestamp_or_timedelta("2025-01-02T03:04:05.0006Z") == datetime.datetime(
-            2025, 1, 2, 3, 4, 5, 600, datetime.timezone.utc
+            2025, 1, 2, 3, 4, 5, 600, datetime.UTC
         )
         assert parse_timestamp_or_timedelta("2025-01-02T03:04:05.0006+08:00") == datetime.datetime(
             2025, 1, 2, 3, 4, 5, 600, datetime.timezone(datetime.timedelta(hours=8))
@@ -98,3 +98,8 @@ class ParseTimestampeOrTimeDeltaTestCase(TestCase):
     def test_delta_invalid(self) -> None:
         assert parse_timestamp_or_timedelta("-1d") is None
         assert parse_timestamp_or_timedelta("") is None
+        # Trailing garbage used to be silently ignored: "20days" and
+        # "20dfoo" were both read as 20 days.
+        assert parse_timestamp_or_timedelta("20days") is None
+        assert parse_timestamp_or_timedelta("20dfoo") is None
+        assert parse_timestamp_or_timedelta("20dd") is None

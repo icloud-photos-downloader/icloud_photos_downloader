@@ -26,6 +26,12 @@ vcr = VCR(decode_compressed_response=True, record_mode="none")
 
 
 class AutodeletePhotosTestCase(TestCase):
+    """Original VCR cases now preserve files on filtered runs.
+
+    Complete-scan deletion and filename-policy coverage lives in
+    test_autodelete_integration.py, including the two absence observations.
+    """
+
     @pytest.fixture(autouse=True)
     def inject_fixtures(self) -> None:
         self.root_path = path_from_project_root(__file__)
@@ -127,18 +133,18 @@ class AutodeletePhotosTestCase(TestCase):
             )
             self.assertIn("All photos and videos have been downloaded", result.output)
             self.assertIn(
-                "Deleting any files found in 'Recently Deleted'...",
+                "Skipping auto-delete: a complete unfiltered active-library scan is required",
                 result.output,
             )
 
-            self.assertIn(
+            self.assertNotIn(
                 f"Deleted {os.path.join(data_dir, os.path.normpath('2018/01/01/IMG_3589.JPG'))}",
                 result.output,
             )
 
             for file_name in files:
-                assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                    f"{file_name} not expected, but present"
+                assert os.path.exists(os.path.join(data_dir, file_name)), (
+                    f"{file_name} must survive a filtered scan"
                 )
 
     def test_download_autodelete_photos(self) -> None:
@@ -225,18 +231,18 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos and videos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files[0]))}",
             result.output,
         )
 
         for file_name in files:
-            assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                f"{file_name} not expected, but present"
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
             )
 
     def test_autodelete_photos(self) -> None:
@@ -306,23 +312,23 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
             result.output,
         )
@@ -334,7 +340,7 @@ class AutodeletePhotosTestCase(TestCase):
 
         files_in_result = glob.glob(os.path.join(data_dir, "**/*.*"), recursive=True)
 
-        assert sum(1 for _ in files_in_result) == len(files_to_create)
+        assert sum(1 for _ in files_in_result) == len(files_to_create) + len(files_to_delete)
 
         # check files
         for file_name in files_to_create:
@@ -343,8 +349,119 @@ class AutodeletePhotosTestCase(TestCase):
             )
 
         for file_name in files_to_delete:
-            assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                f"{file_name} not expected, but present"
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
+            )
+
+    def test_autodelete_photos_name_id7(self) -> None:
+        """--auto-delete finds the local files by the names name-id7 gave them"""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        cookie_dir = os.path.join(base_dir, "cookie")
+        data_dir = os.path.join(base_dir, "data")
+        cookie_master_path = os.path.join(self.root_path, "cookie")
+
+        for dir in [base_dir, data_dir]:
+            recreate_path(dir)
+
+        shutil.copytree(cookie_master_path, cookie_dir)
+
+        files_to_create = ["2018/07/30/IMG_7407.JPG", "2018/07/30/IMG_7407-original.JPG"]
+
+        files_to_delete = [
+            f"{f'{datetime.datetime.fromtimestamp(1532940539000.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/IMG_7406_QVIxdkx.MOV",
+            f"{f'{datetime.datetime.fromtimestamp(1532618424000.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/IMG_7383_QWZsQlV.PNG",
+            f"{f'{datetime.datetime.fromtimestamp(1531371164630.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/IMG_7190_QWRnZXp.JPG",
+            f"{f'{datetime.datetime.fromtimestamp(1531371164630.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/IMG_7190_QWRnZXp-medium.JPG",
+        ]
+
+        os.makedirs(
+            os.path.join(
+                data_dir,
+                f"{f'{datetime.datetime.fromtimestamp(1532940539000.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/",
+            )
+        )
+        os.makedirs(
+            os.path.join(
+                data_dir,
+                f"{f'{datetime.datetime.fromtimestamp(1532618424000.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/",
+            )
+        )
+        os.makedirs(
+            os.path.join(
+                data_dir,
+                f"{f'{datetime.datetime.fromtimestamp(1531371164630.0 / 1000.0, tz=pytz.utc).astimezone(get_localzone()):%Y/%m/%d}'}/",
+            )
+        )
+
+        # create some empty files
+        for file_name in files_to_create + files_to_delete:
+            open(os.path.join(data_dir, file_name), "a").close()
+
+        result = run_cassette(
+            os.path.join(self.vcr_path, "autodelete_photos.yml"),
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "0",
+                "--skip-videos",
+                "--auto-delete",
+                "-d",
+                data_dir,
+                "--cookie-directory",
+                cookie_dir,
+                "--file-match-policy",
+                "name-id7",
+            ],
+        )
+        self.assertIn("Looking up all photos...", result.output)
+        self.assertIn(
+            f"Downloading 0 original photos to {data_dir} ...",
+            result.output,
+        )
+        self.assertIn("All photos have been downloaded", result.output)
+        self.assertIn(
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
+            result.output,
+        )
+
+        self.assertNotIn(
+            f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
+            result.output,
+        )
+        self.assertNotIn(
+            f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
+            result.output,
+        )
+        self.assertNotIn(
+            f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
+            result.output,
+        )
+        self.assertNotIn(
+            f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
+            result.output,
+        )
+
+        self.assertNotIn("IMG_7407.JPG", result.output)
+        self.assertNotIn("IMG_7407-original.JPG", result.output)
+
+        self.assertEqual(result.exit_code, 0, "Exit code")
+
+        files_in_result = glob.glob(os.path.join(data_dir, "**/*.*"), recursive=True)
+
+        assert sum(1 for _ in files_in_result) == len(files_to_create) + len(files_to_delete)
+
+        # check files
+        for file_name in files_to_create:
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} expected, but missing"
+            )
+
+        for file_name in files_to_delete:
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
             )
 
     @pytest.mark.skipif(constants.MAX_RETRIES == 0, reason="Disabled when MAX_RETRIES set to 0")
@@ -764,23 +881,23 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"[DRY RUN] Would delete {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"[DRY RUN] Would delete {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"[DRY RUN] Would delete {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"[DRY RUN] Would delete {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
             result.output,
         )
@@ -859,23 +976,23 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
             result.output,
         )
@@ -887,7 +1004,7 @@ class AutodeletePhotosTestCase(TestCase):
 
         files_in_result = glob.glob(os.path.join(data_dir, "**/*.*"), recursive=True)
 
-        assert sum(1 for _ in files_in_result) == len(files_to_create)
+        assert sum(1 for _ in files_in_result) == len(files_to_create) + len(files_to_delete)
 
         # check files
         for file_name in files_to_create:
@@ -896,8 +1013,8 @@ class AutodeletePhotosTestCase(TestCase):
             )
 
         for file_name in files_to_delete:
-            assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                f"{file_name} not expected, but present"
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
             )
 
     def test_autodelete_photos_lp(self) -> None:
@@ -951,23 +1068,23 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
             result.output,
         )
@@ -979,7 +1096,7 @@ class AutodeletePhotosTestCase(TestCase):
 
         files_in_result = glob.glob(os.path.join(data_dir, "**/*.*"), recursive=True)
 
-        assert sum(1 for _ in files_in_result) == len(files_to_create)
+        assert sum(1 for _ in files_in_result) == len(files_to_create) + len(files_to_delete)
 
         # check files
         for file_name in files_to_create:
@@ -988,8 +1105,8 @@ class AutodeletePhotosTestCase(TestCase):
             )
 
         for file_name in files_to_delete:
-            assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                f"{file_name} not expected, but present"
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
             )
 
     def test_autodelete_photos_lp_heic(self) -> None:
@@ -1043,23 +1160,23 @@ class AutodeletePhotosTestCase(TestCase):
         )
         self.assertIn("All photos have been downloaded", result.output)
         self.assertIn(
-            "Deleting any files found in 'Recently Deleted'...",
+            "Skipping auto-delete: a complete unfiltered active-library scan is required",
             result.output,
         )
 
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[0]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[1]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[2]))}",
             result.output,
         )
-        self.assertIn(
+        self.assertNotIn(
             f"Deleted {os.path.join(data_dir, os.path.normpath(files_to_delete[3]))}",
             result.output,
         )
@@ -1071,7 +1188,7 @@ class AutodeletePhotosTestCase(TestCase):
 
         files_in_result = glob.glob(os.path.join(data_dir, "**/*.*"), recursive=True)
 
-        assert sum(1 for _ in files_in_result) == len(files_to_create)
+        assert sum(1 for _ in files_in_result) == len(files_to_create) + len(files_to_delete)
 
         # check files
         for file_name in files_to_create:
@@ -1080,6 +1197,57 @@ class AutodeletePhotosTestCase(TestCase):
             )
 
         for file_name in files_to_delete:
-            assert not os.path.exists(os.path.join(data_dir, file_name)), (
-                f"{file_name} not expected, but present"
+            assert os.path.exists(os.path.join(data_dir, file_name)), (
+                f"{file_name} must survive a filtered scan"
+            )
+
+    def test_autodelete_photos_lp_medium_and_thumb(self) -> None:
+        """A limited run keeps Live Photo videos of either size."""
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        cookie_dir = os.path.join(base_dir, "cookie")
+        data_dir = os.path.join(base_dir, "data")
+        cookie_master_path = os.path.join(self.root_path, "cookie")
+
+        for dir in [base_dir, data_dir]:
+            recreate_path(dir)
+
+        shutil.copytree(cookie_master_path, cookie_dir)
+
+        files_to_create = ["2018/07/30/IMG_7407.JPG"]
+
+        files_to_delete = [
+            "2018/07/12/IMG_7190.JPG",
+            "2018/07/12/IMG_7190-medium.MOV",  # --live-photo-size medium
+            "2018/07/12/IMG_7190-thumb.MOV",  # --live-photo-size thumb
+        ]
+
+        for file_name in files_to_create + files_to_delete:
+            path_name, _ = os.path.split(file_name)
+            os.makedirs(os.path.join(data_dir, path_name), exist_ok=True)
+            open(os.path.join(data_dir, file_name), "a").close()
+
+        result = run_cassette(
+            os.path.join(self.vcr_path, "autodelete_photos.yml"),
+            [
+                "--username",
+                "jdoe@gmail.com",
+                "--password",
+                "password1",
+                "--recent",
+                "0",
+                "--skip-videos",
+                "--live-photo-size",
+                "medium",
+                "--auto-delete",
+                "-d",
+                data_dir,
+                "--cookie-directory",
+                cookie_dir,
+            ],
+        )
+        self.assertEqual(result.exit_code, 0, "exit code")
+        self.assertIn("Skipping auto-delete: a complete unfiltered", result.output)
+        for file_name in files_to_delete + files_to_create:
+            self.assertTrue(
+                os.path.exists(os.path.join(data_dir, file_name)), f"{file_name} missing"
             )

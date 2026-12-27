@@ -30,7 +30,7 @@ Chore:
 
 ## How can I contribute?
 
-There are several ways to help this project. Let us know about missing features, or report errors. You could even help others by responding to questions about using the project in the [issue tracker on GitHub][issues-section].
+There are several ways to help this project. Let us know about missing features, or report errors. You could even help others by answering questions about using the project in the [issue tracker on GitHub][issues-section], in [Discussions](https://github.com/icloud-photos-downloader/icloud_photos_downloader/discussions), or in the `#support` forum on [Discord](https://discord.gg/7NcW5UCjsU).
 
 ### Feature requests
 
@@ -45,7 +45,8 @@ Before submitting a bug report, check if the problem has already been reported. 
 ### Discuss with the team
 
 When contributing to this repository, please first discuss the change you wish to make via issue,
-email, or any other method with the owners of this repository before making a change.
+the `#development` channel on [Discord](https://discord.gg/7NcW5UCjsU), email, or any other method with the owners of this
+repository before making a change.
 
 ### Your first code contribution
 
@@ -67,11 +68,15 @@ There are some requirements for pull requests:
   * You can also open the HTML report at: `./htmlcov/index.html`
 * Code is formatted with [ruff](https://github.com/astral-sh/ruff). Run `./scripts/format`
 * No lint errors. Run `./scripts/lint`
+* No type errors. Run `./scripts/type_check` (mypy in strict mode)
 * If you've added or changed any command-line options,
-  please update the [Usage](README.md#usage) section in the README.md.
+  please document them in [docs/reference.md](docs/reference.md).
 * Make sure your change is documented in the
 [Unreleased](CHANGELOG.md#unreleased) section in the CHANGELOG.md.
-* We aim to push out a Release once a week (Fridays), if there is at least one new change in CHANGELOG.
+* Fill in the description from the [pull request template](.github/pull_request_template.md) and answer its three questions (tested against a real iCloud account, touches downloading or deleting, AI tool used); a check fails while they're unanswered. Pull requests created with `gh pr create --body` or through the API don't get the template automatically.
+* A change to signing in, downloading, file names, deleting or pruning needs a test with a real iCloud account. Show it in the description: the command, the relevant log lines, and the files before and after. Use a separate folder, leave out your email, tokens and cookies, and only use options that delete from iCloud when the change is about them, with photos you can miss. If the situation can't be triggered, say why and show a normal run with your branch. This doesn't apply to changes to only documentation, CI or tests.
+* Please write the description, commit messages and code comments in English, so that every maintainer and user can read them.
+* AI tools are welcome. Please say which one you used, and make sure you understand and have run the change. [AGENTS.md](AGENTS.md) has the rules in short for AI coding tools.
 
 If you need to make any changes to the `pyicloud` library,
 `icloudpd` uses a fork of this library that has been added as a subfolder `pyicloud_ipd`.
@@ -143,7 +148,7 @@ Note: that the step expects executables to be already prepared by previous steps
 Building NPM packages (with single executables; platform-specific):
 
 ``` sh
-scripts/build_npm 1.32.3
+scripts/build_npm 1.36.2
 ```
 Note: that the step expects executables to be already prepared by previous steps
 
@@ -202,9 +207,11 @@ When testing a bug fix it is important to test the faulty behavior and also the 
 
 ## How to release
 
-We have GitHub actions taking care for building, testing, and releasing software. Building and testing are happening automatically on git pushed, pull requests, and merges. For releases the following steps are manual:
+We have GitHub actions taking care for building, testing, and releasing software (see [.github/workflows/README.md](.github/workflows/README.md) for how they are set up). Building and testing are happening automatically on git pushed, pull requests, and merges. For releases the following steps are manual:
 - Bump version in all files, including all source files
 - Update CHANGELOG.md with release changes if they were not added with commits
 - Update CHANGELOG.md with date of the release
 - Commit & push changes (either directly or through pull requests)
-- Add version tag to head (`git tag v1.32.2`) and push it to master (`git push origin v1.32.2`) -- there seems to be no way to do that in UI
+- Add version tag to head (`git tag v1.32.2`) and push it to master (`git push origin v1.32.2`); the release workflow then builds everything and creates the GitHub release with all files and the release notes compiled from CHANGELOG.md and the compatibility reports, so there is no need to create the release in the GitHub UI. If a release for the tag was created in the UI anyway, the workflow updates it: its title becomes the tag, its text is replaced by the compiled notes, and it is no longer marked as a pre-release
+
+[issues-section]: https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues
