@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: on Windows, `--xmp-sidecar` wrote no `.xmp` for a photo dated before 1970 (a scanned photo) and warned "Could not render XMP sidecar"; on all systems, a creation date in iCloud that can't be represented is now left out of the `.xmp` instead of preventing it
+- fix: signing in with a security key crashed with "No such file or directory: ... public_suffix_list.dat" in the packaged versions (downloaded program, Docker, PyPI, npm), because the file was missing from the build [#1589](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1589)
 
 ## 1.37.0 (2026-12-27)
 
