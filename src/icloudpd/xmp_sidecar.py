@@ -10,7 +10,7 @@ import os
 import plistlib
 import stat
 import zlib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, TypeVar
 from xml.etree import ElementTree
@@ -460,10 +460,15 @@ def build_metadata(asset_record: dict[str, Any]) -> XMPMetadata:
         timezone_offset = 0
         if "timeZoneOffset" in asset_record["fields"]:
             timezone_offset = asset_record["fields"]["timeZoneOffset"]["value"]
-        create_date = datetime.fromtimestamp(
-            int(asset_record["fields"]["assetDate"]["value"]) / 1000,
-            tz=timezone(timedelta(seconds=timezone_offset)),
-        )
+        # Epoch plus timedelta like PhotoAsset.asset_date: fromtimestamp raises OSError on
+        # Windows for dates before 1970. An unusable date is left out, like a missing one
+        try:
+            create_date = (
+                datetime(1970, 1, 1, tzinfo=UTC)
+                + timedelta(milliseconds=int(asset_record["fields"]["assetDate"]["value"]))
+            ).astimezone(timezone(timedelta(seconds=timezone_offset)))
+        except (TypeError, ValueError, OverflowError):
+            create_date = None
 
     rating = None
     # Hidden or Deleted Photos should be marked as rejected (needs running as --album "Hidden" or --album "Recently Deleted")
