@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: when a run with `--only-print-filenames` failed, it ended with exit code 1 without saying why; the last errors now go to stderr, and stdout still only has the file names
+
 ## 1.37.1 (2026-12-29)
 
 - note: if you upgrade from 1.36.2 or older and use `--auto-delete`, first read the [notes of 1.37.0](https://github.com/icloud-photos-downloader/icloud_photos_downloader/releases/tag/v1.37.0): auto-delete can start deleting local files on accounts where it was skipped until then

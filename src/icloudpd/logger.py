@@ -2,6 +2,7 @@
 
 import logging
 import sys
+from collections import deque
 from logging import INFO
 from typing import Any
 
@@ -31,6 +32,25 @@ class IPDLogger(logging.Logger):
             self.log(loglevel, message)
         else:
             self.tqdm.write(message)
+
+
+class LastErrors(logging.Handler):
+    """Keeps the last errors, to show them only if the run fails"""
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.records: deque[logging.LogRecord] = deque(maxlen=20)
+        self.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)-8s %(message)s", "%Y-%m-%d %H:%M:%S")
+        )
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    def show(self) -> None:
+        for record in self.records:
+            print(self.format(record), file=sys.stderr)
+        self.records.clear()
 
 
 def setup_logger() -> logging.Logger:

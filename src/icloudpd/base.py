@@ -56,6 +56,7 @@ from icloudpd.counter import Counter
 from icloudpd.email_notifications import send_2sa_notification
 from icloudpd.filename_policies import build_filename_with_policies, create_filename_builder
 from icloudpd.log_level import LogLevel
+from icloudpd.logger import LastErrors
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from icloudpd.paths import clean_windows_filename, local_download_path, remove_unicode_chars
@@ -324,17 +325,21 @@ def create_logger(config: GlobalConfig) -> logging.Logger:
     )
     logger = logging.getLogger("icloudpd")
     library_logger = logging.getLogger("pyicloud_ipd")
+    for handler in [handler for handler in logger.handlers if isinstance(handler, LastErrors)]:
+        logger.removeHandler(handler)  # the logger instance is shared between tests
+    logger.propagate = not config.only_print_filenames
+    logger.disabled = False
     if config.only_print_filenames:
-        logger.disabled = True
+        # stdout is the list of filenames, so nothing is logged there. The errors are kept for
+        # run_with_configs: without them, nobody can see why a run failed
+        logger.setLevel(logging.ERROR)
+        logger.addHandler(LastErrors())
         # stdout is the list of filenames: only the library's warnings and errors, as before
         # (set explicitly, because the logger instances are shared between tests)
         library_logger.setLevel(logging.WARNING)
         logging.getLogger("pyicloud_ipd.http").setLevel(logging.NOTSET)
         logging.getLogger("pyicloud_ipd.session").setLevel(logging.NOTSET)
     else:
-        # Need to make sure disabled is reset to the correct value,
-        # because the logger instance is shared between tests.
-        logger.disabled = False
         if config.log_level == LogLevel.DEBUG:
             level = logging.DEBUG
         elif config.log_level == LogLevel.INFO:
@@ -400,7 +405,12 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
 
     if not watch_interval:
         # No watch mode - process each user once and exit
-        return _run_pass(global_config, user_configs, logger, shared_status_exchange)
+        result = _run_pass(global_config, user_configs, logger, shared_status_exchange)
+        if result != 0:
+            for handler in logger.handlers:
+                if isinstance(handler, LastErrors):
+                    handler.show()
+        return result
     else:
         # Watch mode - infinite loop processing all users, then wait
         skip_bar = not os.environ.get("FORCE_TQDM") and (
