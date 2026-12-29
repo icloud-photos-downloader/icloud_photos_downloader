@@ -48,7 +48,7 @@ Type the letter of a number (here `a`) instead of the code. `icloudpd` sends an 
 
 To avoid the prompt on your devices when you plan to use SMS, add [`--mfa-no-auto-push`](mfa-no-auto-push-parameter). `icloudpd` then sends nothing to the devices; pick a number to get a text, or get a code on a device in Settings > your name > Sign-In & Security > Get Verification Code.
 
-The [Web UI](webui) only has a field for the code and cannot send an SMS. If you normally use `webui`, sign in once in the console with [`--auth-only`](auth-only-parameter) and the same [`--cookie-directory`](cookie-directory-parameter); in Docker, add `-it` to `docker run` so you can type in the console.
+The [Web UI](webui) has a field for the code and a **Send a new code** button that asks Apple to send the code to your devices again, but it cannot send an SMS. If you normally use `webui`, sign in once in the console with [`--auth-only`](auth-only-parameter) and the same [`--cookie-directory`](cookie-directory-parameter); in Docker, add `-it` to `docker run` so you can type in the console.
 
 ## Access from Mainland China
 

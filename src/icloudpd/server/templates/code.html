@@ -14,6 +14,9 @@
         </div>
         <div class="col-12">
             <button type="submit" class="btn btn-primary">Submit</button>
+            <button type="button" class="btn btn-outline-secondary ms-2" hx-post="/code/resend"
+                    hx-target="#resend-notice" hx-swap="innerHTML">Send a new code</button>
+            <div id="resend-notice" class="form-text mt-2"></div>
         </div>
     </fieldset>
 </form>

@@ -117,6 +117,22 @@ def create_app(logger: Logger, _status_exchange: StatusExchange) -> Flask:
             400,
         )  # incorrect code
 
+    @app.route("/code/resend", methods=["POST"])
+    def resend_code() -> str:
+        result = _status_exchange.request_resend()
+        if result == "requested":
+            message = (
+                "A new code was requested. It should reach your Apple devices in a few seconds; "
+                "enter the newest one."
+            )
+        elif result == "wait":
+            message = (
+                "A code was requested a moment ago. Wait about 30 seconds before asking again."
+            )
+        else:
+            message = "No code is needed right now."
+        return render_template("code_resend.html", message=message)
+
     @app.route("/password", methods=["POST"])
     def set_password() -> Response | str:
         _current_user = _status_exchange.get_current_user()
