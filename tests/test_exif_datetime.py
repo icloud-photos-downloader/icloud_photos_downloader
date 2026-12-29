@@ -88,3 +88,38 @@ class ExifDatetimeTestCase(TestCase):
         self.assertIn(f"Error setting EXIF data for {self.path}", logs.output[0])
         with open(self.path, "rb") as file:
             self.assertEqual(before, file.read())
+
+
+class WrongTypeExifTestCase(TestCase):
+    """The pointer to the Exif IFD is stored as text; piexif.load raises TypeError on it"""
+
+    def setUp(self) -> None:
+        exif: bytes = piexif.dump({"Exif": {piexif.ExifIFD.LensMake: b"Apple"}})
+        pointer = struct.pack(">HHL", piexif.ImageIFD.ExifTag, piexif.TYPES.Long, 1)
+        self.assertIn(pointer, exif)
+        damaged = struct.pack(">HHL", piexif.ImageIFD.ExifTag, piexif.TYPES.Ascii, 1)
+        handle, self.path = tempfile.mkstemp(suffix=".JPG")
+        with os.fdopen(handle, "wb") as file:
+            file.write(jpeg(exif.replace(pointer, damaged)))
+        self.logger = logging.getLogger("icloudpd-test-exif-wrong-type")
+
+    def tearDown(self) -> None:
+        os.remove(self.path)
+
+    def test_piexif_really_fails(self) -> None:
+        with self.assertRaises(TypeError):
+            piexif.load(self.path)
+
+    def test_get_photo_exif(self) -> None:
+        with self.assertLogs(self.logger, level="DEBUG") as logs:
+            self.assertIsNone(get_photo_exif(self.logger, self.path))
+        self.assertIn(f"Error fetching EXIF data for {self.path}", logs.output[0])
+
+    def test_set_photo_exif_leaves_the_file_alone(self) -> None:
+        with open(self.path, "rb") as file:
+            before = file.read()
+        with self.assertLogs(self.logger, level="DEBUG") as logs:
+            set_photo_exif(self.logger, self.path, "2018:07:31 07:22:24")
+        self.assertIn(f"Error setting EXIF data for {self.path}", logs.output[0])
+        with open(self.path, "rb") as file:
+            self.assertEqual(before, file.read())
