@@ -160,13 +160,17 @@ def get_password_from_webui(
     _user: str,
 ) -> str | None:
     """Request password through Webui."""
+    # when a session expires during a run, nothing says that the password was accepted; being
+    # asked for one again means that it was, because a refused one restarts the sign-in
+    status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
     if not status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_PASSWORD):
         logger.error("Expected NO_INPUT_NEEDED, but got something else")
         return None
 
-    # Notify before the wait, which lasts until somebody opens the web UI. An error means the
-    # password is asked again right after an attempt there, so nobody has to be called.
-    if status_exchange.get_error() is None:
+    # Notify before the wait, which lasts until somebody opens the web UI, unless the password is
+    # asked again right after an attempt there
+    logger.info("Waiting for the iCloud password in the web UI")
+    if not status_exchange.is_attended():
         notificator()
 
     # wait for input
@@ -192,6 +196,9 @@ def get_password_from_webui(
 def update_password_status_in_webui(status_exchange: StatusExchange, _u: str, _p: str) -> None:
     status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
 
+
+# passwords that are the same every time they are read; the others are typed by somebody
+STORED_PASSWORDS = (PasswordProvider.PARAMETER, PasswordProvider.KEYRING)
 
 # Apple's code when it refuses the password (#1348, #1240)
 WRONG_PASSWORD_CODE = "-20101"
@@ -231,10 +238,13 @@ def apple_sign_in_error(error: PyiCloudFailedLoginException) -> str:
 
 
 def log_sign_in_hints(
-    logger: logging.Logger, user_config: UserConfig, error: PyiCloudFailedLoginException
+    logger: logging.Logger,
+    user_config: UserConfig,
+    error: PyiCloudFailedLoginException,
+    asks_in_webui: bool = False,
 ) -> None:
     """What to try after Apple refused the password"""
-    if error.password_provider == PasswordProvider.KEYRING.value:
+    if error.password_provider == PasswordProvider.KEYRING.value and not asks_in_webui:
         logger.info(
             "The password came from the keyring and may be out of date; remove it with "
             "`icloud --username %s --delete-from-keyring` and run icloudpd again to enter it",
@@ -2017,7 +2027,34 @@ def core_single_run(
     deleted_records: set[str] = set()
     sidecars: SidecarTracker | None = None
     planned_download_sizes: dict[str, int] = {}
+
+    # stored passwords that Apple refused in this run
+    refused_passwords: set[str] = set()
+    # the last password given to Apple, and where it came from
+    given: tuple[PasswordProvider, str] | None = None
+
+    def read_password(
+        provider: PasswordProvider, read: Callable[[str], str | None], username: str
+    ) -> str | None:
+        nonlocal given
+        password = read(username)
+        if password and provider in STORED_PASSWORDS and password in refused_passwords:
+            return None  # ask the next provider
+        if password:
+            given = (provider, password)
+        return password
+
+    # A failed sign-in is only repeated with new input: something was entered in the web UI or
+    # the console, or the refused password is left out. Anything else ends the run, because
+    # repeating it right away floods Apple, which can lock the account. `attended`: that input
+    # was just given, so nobody has to be called; after the sign-in it can be hours old
+    error_to_show: str | None = None
+    attended = False
     while True:  # retry loop (not watch - only for immediate retries)
+        status_exchange.restart_sign_in(
+            error_for_webui(status_exchange, error_to_show) if error_to_show else None, attended
+        )
+        signed_in = False
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
         captured_responses: List[Mapping[str, Any]] = []
@@ -2030,8 +2067,8 @@ def core_single_run(
                 logger,
                 global_config.domain,
                 {
-                    provider.value: functions
-                    for provider, functions in password_providers_dict.items()
+                    provider.value: (partial(read_password, provider, read), save)
+                    for provider, (read, save) in password_providers_dict.items()
                 },
                 global_config.mfa_provider,
                 status_exchange,
@@ -2045,6 +2082,10 @@ def core_single_run(
                 global_config.mfa_auto_push,
                 global_config.login_confirmation,
             )
+            signed_in = True
+            refused_passwords.clear()  # for a session that expires later in this run
+            error_to_show, attended = None, False
+            status_exchange.restart_sign_in()
 
             # dump captured responses for debugging
             # dump_responses(logger.debug, captured_responses)
@@ -2729,26 +2770,39 @@ def core_single_run(
             sign_in_error = apple_sign_in_error(error)
             logger.error(sign_in_error)
             service_error = apple_service_error(error)
-            if service_error is not None and service_error[1] == WRONG_PASSWORD_CODE:
-                log_sign_in_hints(logger, user_config, error)
+            wrong_password = service_error is not None and service_error[1] == WRONG_PASSWORD_CODE
+            ask_again = (
+                wrong_password and PasswordProvider.WEBUI in global_config.password_providers
+            )
+            if wrong_password:
+                log_sign_in_hints(logger, user_config, error, ask_again)
             if captured_responses:
                 logger.debug("Sign-in requests and responses (for a bug report):")
             dump_responses(logger.debug, captured_responses)
-            if PasswordProvider.WEBUI in global_config.password_providers:
-                update_auth_error_in_webui(status_exchange, sign_in_error)
+            if update_auth_error_in_webui(status_exchange, sign_in_error):
+                # it was entered in the web UI, which asks again
+                error_to_show, attended = sign_in_error, not signed_in
                 continue
-            else:
-                show_failed_run_in_webui(status_exchange, sign_in_error)
-                return 1
+            if ask_again and given is not None:
+                provider, password = given
+                if provider in STORED_PASSWORDS:
+                    refused_passwords.add(password)
+                # with --login-confirmation somebody has just pressed Start
+                error_to_show, attended = (
+                    sign_in_error,
+                    not signed_in and global_config.login_confirmation == LoginConfirmation.WEBUI,
+                )
+                continue
+            show_failed_run_in_webui(status_exchange, sign_in_error)
+            return 1
         except PyiCloudFailedMFAException as error:
             logger.error(str(error))
             dump_responses(logger.debug, captured_responses)
-            if global_config.mfa_provider == MFAProvider.WEBUI:
-                update_auth_error_in_webui(status_exchange, str(error))
+            if update_auth_error_in_webui(status_exchange, str(error)):
+                error_to_show, attended = str(error), not signed_in
                 continue
-            else:
-                show_failed_run_in_webui(status_exchange, str(error))
-                return 1
+            show_failed_run_in_webui(status_exchange, str(error))
+            return 1
         except (
             PyiCloudServiceNotActivatedException,
             PyiCloudServiceUnavailableException,
@@ -2757,19 +2811,10 @@ def core_single_run(
         ) as error:
             logger.error(error)
             dump_responses(logger.debug, captured_responses)
-            # webui will display error and wait for password again
-            if (
-                PasswordProvider.WEBUI in global_config.password_providers
-                or global_config.mfa_provider == MFAProvider.WEBUI
-            ):
-                if update_auth_error_in_webui(status_exchange, str(error)):
-                    # retry if it was during auth
-                    continue
-                else:
-                    pass
-            else:
-                pass
-            # In single run mode, return error after webui retry attempts
+            if update_auth_error_in_webui(status_exchange, str(error)):
+                # it happened while something from the web UI was checked: it asks again
+                error_to_show, attended = str(error), not signed_in
+                continue
             show_failed_run_in_webui(status_exchange, str(error))
             return 1
         except (
@@ -2778,6 +2823,16 @@ def core_single_run(
             StreamConsumedError,
             UnrewindableBodyError,
         ) as error:
+            if not signed_in:
+                logger.error("Connection to iCloud was interrupted during the sign-in: %s", error)
+                if update_auth_error_in_webui(status_exchange, str(error)):
+                    error_to_show, attended = str(error), True
+                    continue
+                show_failed_run_in_webui(
+                    status_exchange,
+                    f"Connection to iCloud was interrupted during the sign-in: {error}",
+                )
+                return 1
             logger.debug(error)
             logger.debug("Retrying...")
             # these errors we can safely retry

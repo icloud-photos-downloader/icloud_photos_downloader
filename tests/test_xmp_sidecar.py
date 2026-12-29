@@ -289,6 +289,32 @@ class UndecodableXMPFields(TestCase):
         gps_elements = [el for el in parsed.iter() if el.tag.startswith(f"{{{exif_ns}}}GPS")]
         self.assertEqual(gps_elements, [])
 
+    def test_creation_date_before_1970(self) -> None:
+        # A scanned photo: fromtimestamp raises OSError for this date on Windows,
+        # so the photo was left without a sidecar
+        record: Dict[str, Dict[str, Any]] = {
+            "fields": {
+                "assetDate": {"value": -315619200000, "type": "TIMESTAMP"},
+                "timeZoneOffset": {"value": 3600, "type": "INT64"},
+            }
+        }
+        xml = ElementTree.fromstring(ElementTree.tostring(generate_xml(build_metadata(record))))
+        self.assertEqual(xml.findtext(".//{*}CreateDate"), "1960-01-01T01:00:00+0100")
+
+    def test_creation_date_out_of_range_is_left_out(self) -> None:
+        # PhotoAsset also counts such an asset as having no creation date
+        for value in (253402300800000, -62135596800001, 10**20, None):
+            with self.subTest(value=value):
+                record: Dict[str, Dict[str, Any]] = {
+                    "fields": {
+                        "captionEnc": {"value": "VGl0bGUgSGVyZQ==", "type": "ENCRYPTED_BYTES"},
+                        "assetDate": {"value": value, "type": "TIMESTAMP"},
+                    }
+                }
+                metadata = build_metadata(record)
+                self.assertIsNone(metadata.CreateDate)
+                self.assertEqual(metadata.Title, "Title Here")
+
     def test_sidecar_failure_does_not_stop_the_download(self) -> None:
         logger = logging.getLogger("test_xmp_sidecar")
         with (

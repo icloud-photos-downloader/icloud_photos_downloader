@@ -130,11 +130,14 @@ def authenticator(
 
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        # Whoever just pressed Start or entered the password in the web UI was notified before
-        # that, and gets the form for the code in the same place
-        password_from_webui = password_sources[-1:] == [PasswordProvider.WEBUI.value]
-        used_webui = bool(login_confirmed) or password_from_webui
-        if not (used_webui and mfa_provider == MFAProvider.WEBUI):
+        # Whoever just pressed Start, or entered the password or a code in the web UI, was notified
+        # before that, and gets the form for the code in the same place
+        somebody_there = (
+            bool(login_confirmed)
+            or password_sources[-1:] == [PasswordProvider.WEBUI.value]
+            or status_exchange.is_attended()
+        )
+        if not (somebody_there and mfa_provider == MFAProvider.WEBUI):
             notificator()
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
@@ -161,13 +164,15 @@ def request_login_confirmation_web(
 ) -> None:
     """Wait for the user to start sign-in from Webui, so MFA prompts only arrive when expected."""
     logger.info(f"Session expired for {username}, waiting for sign-in confirmation in WebUI")
+    # when a session expires during a run, nothing says that the password from the web UI was
+    # accepted; see get_password_from_webui
+    status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
     if not status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_LOGIN_CONFIRMATION):
         raise PyiCloudFailedLoginException(
             f"Expected NO_INPUT_NEEDED, but got {status_exchange.get_status()}"
         )
-    # An error means that sign-in is retried right after an attempt in the web UI, so nobody has
-    # to be called
-    if status_exchange.get_error() is None:
+    # Nobody has to be called when sign-in is retried right after an attempt in the web UI
+    if not status_exchange.is_attended():
         notificator(webui=True, confirmation_needed=True)
 
     # wait for input
