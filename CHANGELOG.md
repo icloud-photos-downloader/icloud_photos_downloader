@@ -5,6 +5,7 @@
 - fix: a failed sign-in could be repeated without a pause, mostly with the web UI, which can get the Apple Account locked. If Apple refuses a password from the keyring or `--password`, icloudpd doesn't send it again in that run; the web UI asks for the right one, and the keyring gets it. After a lost connection while a password or code from the web UI is checked, it asks again. Other failed sign-ins now end the run instead of being repeated right away; `--watch-with-interval` tries again at the next interval
 - fix: on Windows, `--xmp-sidecar` wrote no `.xmp` for a photo dated before 1970 (a scanned photo) and warned "Could not render XMP sidecar"; on all systems, a creation date in iCloud that can't be represented is now left out of the `.xmp` instead of preventing it
 - fix: signing in with a security key crashed with "No such file or directory: ... public_suffix_list.dat" in the packaged versions (downloaded program, Docker, PyPI, npm), because the file was missing from the build [#1589](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1589)
+- fix: `npx icloudpd` returns the exit code of icloudpd, and no longer prints a Node.js stack trace with the whole command line, including `--password`, when icloudpd ends with an error
 
 ## 1.37.0 (2026-12-27)
 
