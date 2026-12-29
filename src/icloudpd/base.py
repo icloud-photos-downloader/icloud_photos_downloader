@@ -63,7 +63,7 @@ from icloudpd.prune import PruneSnapshot, library_photo_ids
 from icloudpd.server import serve_app
 from icloudpd.status import Status, StatusExchange
 from icloudpd.string_helpers import parse_timestamp_or_timedelta, truncate_middle
-from icloudpd.xmp_sidecar import SidecarTracker, generate_xmp_file
+from icloudpd.xmp_sidecar import InvalidXMPError, SidecarTracker, generate_xmp_file
 from pyicloud_ipd.asset_version import add_suffix_to_filename, calculate_version_filename
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
@@ -153,12 +153,24 @@ def ask_password_in_console(_user: str) -> str | None:
 
 
 def get_password_from_webui(
-    logger: Logger, status_exchange: StatusExchange, _user: str
+    logger: Logger,
+    status_exchange: StatusExchange,
+    notificator: Callable[[], None],
+    _user: str,
 ) -> str | None:
-    """Request two-factor authentication through Webui."""
+    """Request password through Webui."""
+    # when a session expires during a run, nothing says that the password was accepted; being
+    # asked for one again means that it was, because a refused one restarts the sign-in
+    status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
     if not status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_PASSWORD):
         logger.error("Expected NO_INPUT_NEEDED, but got something else")
         return None
+
+    # Notify before the wait, which lasts until somebody opens the web UI, unless the password is
+    # asked again right after an attempt there
+    logger.info("Waiting for the iCloud password in the web UI")
+    if not status_exchange.is_attended():
+        notificator()
 
     # wait for input
     while True:
@@ -183,6 +195,9 @@ def get_password_from_webui(
 def update_password_status_in_webui(status_exchange: StatusExchange, _u: str, _p: str) -> None:
     status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
 
+
+# passwords that are the same every time they are read; the others are typed by somebody
+STORED_PASSWORDS = (PasswordProvider.PARAMETER, PasswordProvider.KEYRING)
 
 # Apple's code when it refuses the password (#1348, #1240)
 WRONG_PASSWORD_CODE = "-20101"
@@ -222,10 +237,13 @@ def apple_sign_in_error(error: PyiCloudFailedLoginException) -> str:
 
 
 def log_sign_in_hints(
-    logger: logging.Logger, user_config: UserConfig, error: PyiCloudFailedLoginException
+    logger: logging.Logger,
+    user_config: UserConfig,
+    error: PyiCloudFailedLoginException,
+    asks_in_webui: bool = False,
 ) -> None:
     """What to try after Apple refused the password"""
-    if error.password_provider == PasswordProvider.KEYRING.value:
+    if error.password_provider == PasswordProvider.KEYRING.value and not asks_in_webui:
         logger.info(
             "The password came from the keyring and may be out of date; remove it with "
             "`icloud --username %s --delete-from-keyring` and run icloudpd again to enter it",
@@ -464,6 +482,22 @@ def _process_all_users_once(
             # Use shared status exchange instead of creating new ones per user
             status_exchange = shared_status_exchange
 
+            notificator = partial(
+                notificator_builder,
+                logger,
+                user_config.username,
+                user_config.smtp_username,
+                user_config.smtp_password,
+                user_config.smtp_host,
+                user_config.smtp_port,
+                user_config.smtp_no_tls,
+                user_config.notification_email,
+                user_config.notification_email_from,
+                str(user_config.notification_script) if user_config.notification_script else None,
+                webui=global_config.mfa_provider == MFAProvider.WEBUI,
+                webui_url=global_config.webui_url,
+            )
+
             # Set up password providers with proper function replacements
             password_providers_dict: Dict[
                 PasswordProvider, Tuple[Callable[[str], str | None], Callable[[str, str], None]]
@@ -472,7 +506,12 @@ def _process_all_users_once(
             for provider in global_config.password_providers:
                 if provider == PasswordProvider.WEBUI:
                     password_providers_dict[provider] = (
-                        partial(get_password_from_webui, logger, status_exchange),
+                        partial(
+                            get_password_from_webui,
+                            logger,
+                            status_exchange,
+                            partial(notificator, webui=True, password_needed=True),
+                        ),
                         partial(update_password_status_in_webui, status_exchange),
                     )
                 elif provider == PasswordProvider.CONSOLE:
@@ -563,20 +602,6 @@ def _process_all_users_once(
                 )
                 if user_config.directory is not None
                 else (lambda _s, _c, _p, **_options: NOT_DOWNLOADED)
-            )
-
-            notificator = partial(
-                notificator_builder,
-                logger,
-                user_config.username,
-                user_config.smtp_username,
-                user_config.smtp_password,
-                user_config.smtp_host,
-                user_config.smtp_port,
-                user_config.smtp_no_tls,
-                user_config.notification_email,
-                user_config.notification_email_from,
-                str(user_config.notification_script) if user_config.notification_script else None,
             )
 
             # Use core_single_run since we've disabled watch at this level
@@ -767,6 +792,9 @@ def notificator_builder(
     notification_email: str | None,
     notification_email_from: str | None,
     notification_script: str | None,
+    webui: bool = False,
+    password_needed: bool = False,
+    webui_url: str | None = None,
 ) -> None:
     try:
         if notification_script is not None:
@@ -785,11 +813,16 @@ def notificator_builder(
                 smtp_no_tls,
                 notification_email,
                 notification_email_from,
+                webui=webui,
+                password_needed=password_needed,
+                webui_url=webui_url,
             )
         else:
             pass
     except Exception as error:
-        logger.error("Notification of the required MFA failed")
+        logger.error(
+            "Notification of the required %s failed", "password" if password_needed else "MFA"
+        )
         logger.debug(error)
 
 
@@ -1212,6 +1245,9 @@ def download_builder(
                 except (OSError, ValueError) as error:
                     if sidecars is not None:
                         sidecars.write_failed(download_path)
+                        if isinstance(error, InvalidXMPError):
+                            # Keep the item in iCloud without aborting unrelated local cleanup.
+                            sidecars.preserve(download_path)
                     logger.warning("Could not write XMP sidecar %s: %s", sidecar_path, error)
                 else:
                     if not dry_run and not sidecar_existed and os.path.isfile(sidecar_path):
@@ -1934,7 +1970,7 @@ def core_single_run(
     ],
     passer: Callable[[PhotoAsset], bool],
     downloader: Downloader,
-    notificator: Callable[[], None],
+    notificator: Callable[..., None],
     lp_filename_generator: Callable[[str], str],
 ) -> int:
     """Download all iCloud photos to a local directory for a single execution (no watch loop)"""
@@ -1953,7 +1989,32 @@ def core_single_run(
     deleted_records: set[str] = set()
     sidecars: SidecarTracker | None = None
     planned_download_sizes: dict[str, int] = {}
+
+    # stored passwords that Apple refused in this run
+    refused_passwords: set[str] = set()
+    # the last password given to Apple, and where it came from
+    given: tuple[PasswordProvider, str] | None = None
+
+    def read_password(
+        provider: PasswordProvider, read: Callable[[str], str | None], username: str
+    ) -> str | None:
+        nonlocal given
+        password = read(username)
+        if password and provider in STORED_PASSWORDS and password in refused_passwords:
+            return None  # ask the next provider
+        if password:
+            given = (provider, password)
+        return password
+
+    # A failed sign-in is only repeated with new input: something was entered in the web UI or
+    # the console, or the refused password is left out. Anything else ends the run, because
+    # repeating it right away floods Apple, which can lock the account. `attended`: that input
+    # was just given, so nobody has to be called; after the sign-in it can be hours old
+    error_to_show: str | None = None
+    attended = False
     while True:  # retry loop (not watch - only for immediate retries)
+        status_exchange.restart_sign_in(error_to_show, attended)
+        signed_in = False
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
         captured_responses: List[Mapping[str, Any]] = []
@@ -1966,8 +2027,8 @@ def core_single_run(
                 logger,
                 global_config.domain,
                 {
-                    provider.value: functions
-                    for provider, functions in password_providers_dict.items()
+                    provider.value: (partial(read_password, provider, read), save)
+                    for provider, (read, save) in password_providers_dict.items()
                 },
                 global_config.mfa_provider,
                 status_exchange,
@@ -1980,6 +2041,10 @@ def core_single_run(
                 user_config.ignore_indexing_state,
                 global_config.mfa_auto_push,
             )
+            signed_in = True
+            refused_passwords.clear()  # for a session that expires later in this run
+            error_to_show, attended = None, False
+            status_exchange.restart_sign_in()
 
             # dump captured responses for debugging
             # dump_responses(logger.debug, captured_responses)
@@ -2088,7 +2153,10 @@ def core_single_run(
                         and (sidecars is None or not deleting_from_icloud)
                     ):
                         sidecars = SidecarTracker(
-                            logger, dry_run=user_config.dry_run, prune=prune_snapshot
+                            logger,
+                            dry_run=user_config.dry_run,
+                            prune=prune_snapshot,
+                            auto_delete=auto_delete_manifest,
                         )
 
                     if user_config.skip_photos or user_config.skip_videos:
@@ -2259,6 +2327,9 @@ def core_single_run(
                                                     in sidecars.cleanup_owners
                                                 )
                                             ],
+                                            failed_sidecars=sidecars.failed_writes
+                                            if sidecars
+                                            else (),
                                         )
                                     except (OSError, ValueError, KeyError) as error:
                                         logger.warning("Skipping auto-delete: %s", error)
@@ -2658,45 +2729,45 @@ def core_single_run(
             sign_in_error = apple_sign_in_error(error)
             logger.error(sign_in_error)
             service_error = apple_service_error(error)
-            if service_error is not None and service_error[1] == WRONG_PASSWORD_CODE:
-                log_sign_in_hints(logger, user_config, error)
+            wrong_password = service_error is not None and service_error[1] == WRONG_PASSWORD_CODE
+            ask_again = (
+                wrong_password and PasswordProvider.WEBUI in global_config.password_providers
+            )
+            if wrong_password:
+                log_sign_in_hints(logger, user_config, error, ask_again)
             if captured_responses:
                 logger.debug("Sign-in requests and responses (for a bug report):")
             dump_responses(logger.debug, captured_responses)
-            if PasswordProvider.WEBUI in global_config.password_providers:
-                update_auth_error_in_webui(status_exchange, sign_in_error)
+            if update_auth_error_in_webui(status_exchange, sign_in_error):
+                # it was entered in the web UI, which asks again
+                error_to_show, attended = sign_in_error, not signed_in
                 continue
-            else:
-                return 1
+            if ask_again and given is not None:
+                provider, password = given
+                if provider in STORED_PASSWORDS:
+                    refused_passwords.add(password)
+                error_to_show, attended = sign_in_error, False
+                continue
+            return 1
         except PyiCloudFailedMFAException as error:
-            logger.info(str(error))
+            logger.error(str(error))
             dump_responses(logger.debug, captured_responses)
-            if global_config.mfa_provider == MFAProvider.WEBUI:
-                update_auth_error_in_webui(status_exchange, str(error))
+            if update_auth_error_in_webui(status_exchange, str(error)):
+                error_to_show, attended = str(error), not signed_in
                 continue
-            else:
-                return 1
+            return 1
         except (
             PyiCloudServiceNotActivatedException,
             PyiCloudServiceUnavailableException,
             PyiCloudAPIResponseException,
             PyiCloudConnectionErrorException,
         ) as error:
-            logger.info(error)
+            logger.error(error)
             dump_responses(logger.debug, captured_responses)
-            # webui will display error and wait for password again
-            if (
-                PasswordProvider.WEBUI in global_config.password_providers
-                or global_config.mfa_provider == MFAProvider.WEBUI
-            ):
-                if update_auth_error_in_webui(status_exchange, str(error)):
-                    # retry if it was during auth
-                    continue
-                else:
-                    pass
-            else:
-                pass
-            # In single run mode, return error after webui retry attempts
+            if update_auth_error_in_webui(status_exchange, str(error)):
+                # it happened while something from the web UI was checked: it asks again
+                error_to_show, attended = str(error), not signed_in
+                continue
             return 1
         except (
             ChunkedEncodingError,
@@ -2704,6 +2775,12 @@ def core_single_run(
             StreamConsumedError,
             UnrewindableBodyError,
         ) as error:
+            if not signed_in:
+                logger.error("Connection to iCloud was interrupted during the sign-in: %s", error)
+                if update_auth_error_in_webui(status_exchange, str(error)):
+                    error_to_show, attended = str(error), True
+                    continue
+                return 1
             logger.debug(error)
             logger.debug("Retrying...")
             # these errors we can safely retry

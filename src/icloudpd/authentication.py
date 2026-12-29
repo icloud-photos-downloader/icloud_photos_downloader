@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Mapping, Tuple
 from requests.exceptions import RequestException
 
 from icloudpd.mfa_provider import MFAProvider
+from icloudpd.password_provider import PasswordProvider
 from icloudpd.status import Status, StatusExchange
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
@@ -71,7 +72,7 @@ def authenticator(
     mfa_provider: MFAProvider,
     status_exchange: StatusExchange,
     username: str,
-    notificator: Callable[[], None],
+    notificator: Callable[..., None],
     response_observer: Callable[[Mapping[str, Any]], None] | None = None,
     cookie_directory: str | None = None,
     client_id: str | None = None,
@@ -120,7 +121,13 @@ def authenticator(
 
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        notificator()
+        # Whoever just entered the password or a code in the web UI was notified before that, and
+        # gets the form for the code in the same place
+        somebody_there = (
+            password_sources[-1:] == [PasswordProvider.WEBUI.value] or status_exchange.is_attended()
+        )
+        if not (somebody_there and mfa_provider == MFAProvider.WEBUI):
+            notificator()
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
         else:
@@ -128,7 +135,8 @@ def authenticator(
 
     elif icloud.requires_2sa:
         logger.info("Two-step authentication is required (2sa)")
-        notificator()
+        # The code is only asked for in the terminal, also with --mfa-provider webui
+        notificator(webui=False)
         request_2sa(icloud, logger)
 
     if adp_web_access:

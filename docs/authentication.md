@@ -109,6 +109,8 @@ of providers matches the order they will be checked for a password. E.g., `--pas
 
 The keyring password provider, if specified, saves the valid password back into the keyring.
 
+If Apple refuses a password from the keyring or `--password` and `webui` is one of the providers, `icloudpd` doesn't send that password again in the same run, but goes on with the next provider. With `--password-provider keyring --password-provider webui`, the web UI then asks for the new password after you changed it, and the keyring gets it once Apple accepts it. Without `webui`, the run ends with an error.
+
 Console and Web UI are not compatible with each other. Console or WebUI providers, if specified, must be last in the list of providers because they cannot be skipped.
 
 Default set and order of providers are: *parameter*, *keyring*, *console*

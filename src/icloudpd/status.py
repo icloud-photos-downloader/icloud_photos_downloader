@@ -32,6 +32,7 @@ class StatusExchange:
         self._status = Status.NO_INPUT_NEEDED
         self._payload: str | None = None
         self._error: str | None = None
+        self._attended = False
         self._global_config: GlobalConfig | None = None
         self._user_configs: Sequence[UserConfig] = []
         self._current_user: str | None = None
@@ -49,7 +50,23 @@ class StatusExchange:
             else:
                 return False
 
+    def restart_sign_in(self, error: str | None = None, attended: bool = False) -> None:
+        """Forget what an earlier sign-in left behind: nobody is asked for anything yet. `error` is
+        shown with the next question; `attended` means that somebody is at the web UI already."""
+        with self.lock:
+            self._status = Status.NO_INPUT_NEEDED
+            self._payload = None
+            self._error = error
+            self._attended = attended
+
+    def is_attended(self) -> bool:
+        """Whether what was just entered in the web UI failed, so that nobody has to be called"""
+        with self.lock:
+            return self._attended
+
     def set_payload(self, payload: str) -> bool:
+        if not payload:
+            return False  # an empty form: keep waiting
         with self.lock:
             if self._status != Status.NEED_MFA and self._status != Status.NEED_PASSWORD:
                 return False
@@ -59,6 +76,7 @@ class StatusExchange:
                 Status.SUPPLIED_MFA if self._status == Status.NEED_MFA else Status.SUPPLIED_PASSWORD
             )
             self._error = None
+            self._attended = False
             # a request for a new code that the loop has not looked at yet is moot: the code was entered
             self._resend_requested = False
             return True
@@ -102,6 +120,7 @@ class StatusExchange:
                 return False
 
             self._error = error
+            self._attended = True
             self._status = (
                 Status.NO_INPUT_NEEDED
                 if self._status == Status.CHECKING_PASSWORD

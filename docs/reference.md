@@ -641,6 +641,14 @@ code 2 without doing anything. The rejected combinations are listed with each op
     asset ID is absent from two consecutive complete scans and is present in Recently
     Deleted. The first run only initializes the safety manifest.
 
+    ```{warning}
+    Local files are deleted permanently; they are not moved to a trash folder. Run
+    with `--dry-run` first: the lines with "Would delete" show what the next run
+    deletes. Before 1.37.0, auto-delete was skipped on every run for accounts where
+    iCloud counts more items in Recently Deleted than it lists. It now runs there
+    too, so it can start deleting files after an upgrade.
+    ```
+
     With `--recent`, `--until-found`, `--album`, `--skip-created-before`,
     `--skip-created-after`, `--skip-photos`, `--skip-videos`, `--skip-screenshots`
     or `--exclude-filename`, downloads continue with a warning and auto-delete is
@@ -892,6 +900,17 @@ code 2 without doing anything. The rejected combinations are listed with each op
     ```{versionadded} 1.34.0
     ```
 
+(webui-url-parameter)=
+`--webui-url X`
+
+:   Address where you open the [web UI](webui), for example `http://nas.local:8080`. The
+    [notification email](smtp-parameter) includes it as a link when the password or code is
+    entered in the web UI. Default: no link. It doesn't change where the web server listens; see
+    [Link in the Notification Email](webui-notification-link). Global option.
+
+    ```{versionadded} 1.37.0
+    ```
+
 (webui-api-parameter)=
 `--webui-api`
 
@@ -910,15 +929,45 @@ code 2 without doing anything. The rejected combinations are listed with each op
 :   Exports additional data as XMP sidecar files (default: don't export).
 
     icloudpd writes or refreshes each sidecar as it processes the item, including
-    on filtered runs. It updates its own XMPs in place through hard links and
-    symbolic links, so the change is visible through every link to the file.
-    It leaves sidecars created by other tools alone. If it cannot render the
-    XMP, it logs a warning and continues with the other items. The same rules apply to
+    on filtered runs. By default it updates its own XMPs in place through hard
+    links and symbolic links, so the change is visible through every link to
+    the file. It leaves sidecars created by other tools alone. If icloudpd
+    cannot read, render or write an XMP, it logs a warning and continues with
+    the other items. The same rules apply to
     [`--xmp-sidecar-only`](xmp-sidecar-only-parameter).
 
-    With [`--auto-delete`](auto-delete-parameter), an unavailable manifest still
-    prevents changes to existing sidecars. Refreshing an untracked sidecar does
-    not enroll it in [`--prune-orphans`](prune-orphans-parameter).
+    With [`--auto-delete`](auto-delete-parameter), icloudpd preserves a tracked
+    hard-linked XMP when its metadata changes. If another original takes over
+    the same path, fingerprints from owners active in the last complete scan
+    take precedence over older claims. If the applicable fingerprints disagree,
+    icloudpd warns, leaves the XMP alone and protects the new owner from local
+    deletion. Otherwise, once the extra links are gone, icloudpd can refresh
+    the XMP if it still matches the saved fingerprint. These checks apply to
+    the same path. Writing through a different path to the same file can still
+    modify all its hard links.
+
+    If icloudpd cannot parse an XMP during export, `--auto-delete` does
+    not use it as a new baseline for deletion. It protects the item across
+    scans, even if an older version recorded the unreadable file. Once
+    icloudpd recreates the sidecar, the usual checks apply again.
+
+    If an XMP cannot be verified, its path still counts when checking
+    whether two items share a file through hard links. This protects both
+    items from `--auto-delete`, even if one photo disappears or its tracking
+    record expires. Unrelated items remain eligible for cleanup.
+    [`--prune-orphans`](prune-orphans-parameter) keeps its own fingerprints
+    and quarantine rules.
+
+    When another original takes over a tracked XMP path, pruning carries the
+    fingerprint over to the new original if the XMP has hard links, rendering
+    fails or `--auto-delete` already protects the new original. Otherwise,
+    reusing an ordinary XMP file alone does not add the new original to the
+    pruning snapshot. Tracking of the media file is unchanged.
+
+    A symbolic link makes the path unsafe for `--auto-delete` and can cause
+    icloudpd to skip local deletion for the run. An unavailable manifest
+    prevents changes to existing sidecars. Refreshing an untracked sidecar
+    does not enroll it in `--prune-orphans`.
 
     Two Photos entries can share one original and the same sidecar path, even with
     `--file-match-policy name-id7`. If their exported metadata differs, icloudpd
@@ -929,9 +978,18 @@ code 2 without doing anything. The rejected combinations are listed with each op
     metadata from a full run.
 
     With `--delete-after-download` or `--keep-icloud-recent-days`, icloudpd keeps
-    the item in iCloud if rendering or writing its XMP failed or a conflict is
-    already known for that path. A version change, updated metadata or a
-    deliberately preserved sidecar from another tool does not prevent deletion.
+    the item in iCloud if reading, rendering or writing its XMP failed or a
+    conflict is already known for that path. An unreadable XML file or a link
+    to an empty or missing file stays untouched and blocks deletion on each
+    run, including simulated deletion with `--dry-run`. To unblock the item,
+    repair or remove only the damaged `.xmp` file. Leave the photo or video
+    in place. icloudpd recreates a missing sidecar the next time it exports
+    that item. If the warning says the encoding is unsupported, keep the
+    original and use your XMP editor to export a UTF-8 copy at the sidecar
+    path. An empty ordinary file can be filled and verified before deletion.
+
+    A version change, updated metadata or a readable sidecar from another
+    tool does not prevent deletion.
     If the same entry appears in two albums with different XMP metadata,
     icloudpd refreshes its unchanged export with the last version seen and
     skips further deletion attempts for that path during the run.
@@ -940,8 +998,13 @@ code 2 without doing anything. The rejected combinations are listed with each op
     still present and unchanged. If a refused deletion or listing retry sees
     the same entry again with unchanged metadata after its XMP disappeared,
     icloudpd writes it again.
-    If the XMP was edited, or disappears just before deletion, the asset stays
-    in iCloud. A deliberately preserved sidecar remains exempt from this check.
+    If that export was edited or disappears just before deletion, the asset
+    stays in iCloud. For a sidecar from another tool, icloudpd checks that it
+    still contains readable XML before each deletion attempt, including retries
+    and `--dry-run`. Valid edits are preserved. If the file disappears, becomes
+    empty or can no longer be parsed, icloudpd keeps the item in iCloud.
+    If an icloudpd export replaces that third-party file before a retry, it
+    must match the expected export and link identity for deletion to proceed.
 
     With `--xmp-sidecar --dry-run`, icloudpd remembers media it would have saved
     earlier in the run when resolving matching file names and size suffixes.
@@ -975,8 +1038,12 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--smtp-username X`, `--smtp-password X`, `--smtp-host X`, `--smtp-port X`, `--smtp-no-tls`
     
 :   Settings for email notifications when two-factor authentication is required.
-    An email is sent whenever iCloud asks for a code, if `--smtp-username` or
-    [`--notification-email`](notification-email-parameter) is set.
+    An email is sent whenever iCloud asks for a code, and whenever the [web UI](webui) starts
+    waiting for the password (`--password-provider webui`), if `--smtp-username` or
+    [`--notification-email`](notification-email-parameter) is set. When both the password and
+    the code are entered in the web UI, one email is sent, before the password.
+
+    Set [`--webui-url`](webui-url-parameter) to get a link to the web UI in the email.
 
     - `--smtp-username`, `--smtp-password`: account for the SMTP server. `icloudpd` logs in
       only when both are set.
@@ -997,7 +1064,9 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--notification-script X`
     
 :   Path to a script that is run, without arguments, whenever iCloud asks for a
-    two-factor authentication code, before `icloudpd` waits for the code.
+    two-factor authentication code, before `icloudpd` waits for the code. With
+    `--password-provider webui` it is also run before the [web UI](webui) waits for the
+    password; if the code is entered in the web UI too, it is not run again for the code.
 
 (skip-created-before-parameter)=
 `--skip-created-before X`
