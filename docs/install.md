@@ -108,7 +108,7 @@ docker run -it --rm --name icloudpd \
 - `-v ...:/config` with [`--cookie-directory /config`](cookie-directory-parameter) keeps the session on the host. Without it, the session is stored in `/root/.pyicloud` inside the container and is lost every time the container is recreated (e.g. after an image update), so you have to do 2FA again.
 - `-it` is needed to type the password and 2FA code in the console. Without a terminal, use the [web UI](webui) instead.
 - The image asset date is converted to the specified `TZ` and then used for creating folders (see the [`--folder-structure`](folder-structure-parameter) parameter).
-- Files are written as `root`, so on Linux hosts the downloaded files and the session folder are owned by `root`.
+- Files are written as `root`, so on Linux hosts the downloaded files and the session folder are owned by `root`. To use another user, see [below](docker-user).
 
 To use the [web UI](webui) (`--password-provider webui` and/or `--mfa-provider webui`), publish its port, e.g. `-p 8080:8080`; the web UI then is at `http://localhost:8080`. It has no login, so do not expose the port to the internet.
 
@@ -142,6 +142,28 @@ Getting Docker:
 
 - Appliances (e.g., NAS) will have their own way to install Docker engines and run containers - see the manufacturer's instructions and [NAS](nas).
 ```
+
+(docker-user)=
+### Run as Another User
+
+Add the user and group ID (on the host, `id -u <name>` and `id -g <name>` show them) and a home folder:
+
+```sh
+docker run ... --user 1026:100 -e HOME=/config icloudpd/icloudpd:latest ...
+```
+
+or in Docker Compose:
+
+```yaml
+    user: "1026:100"
+    environment:
+      - HOME=/config
+```
+
+- That user must be able to write to both folders on the host, including the files that `root` created there before. On a Synology, the permissions of the shared folder (DSM) can still refuse it when the owner and group look right.
+- Without `HOME`, there is no home folder in the container for this user, so the password can't be saved ("Password was not saved to keyring") and `icloudpd` asks for it again when the session expires.
+- With `HOME=/config`, the password is saved unencrypted in `/config/.local/share/python_keyring/keyring_pass.cfg`; see [Keyring on Servers and in Docker](keyring-on-servers). A password that was saved as `root` has to be entered once more.
+- `PUID` and `PGID` as environment variables have no effect in this image.
 
 (pypi)=
 ## PyPI
