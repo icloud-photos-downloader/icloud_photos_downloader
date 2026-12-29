@@ -22,9 +22,12 @@ from icloudpd.cli import parse
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.status import StatusExchange
 from pyicloud_ipd.base import PyiCloudService
-from pyicloud_ipd.exceptions import PyiCloudServiceNotActivatedException
+from pyicloud_ipd.exceptions import (
+    PyiCloudConnectionErrorException,
+    PyiCloudServiceNotActivatedException,
+)
 from pyicloud_ipd.services import photos
-from pyicloud_ipd.services.photos import PhotoLibrary, PhotosService
+from pyicloud_ipd.services.photos import PhotoAsset, PhotoLibrary, PhotosService
 from tests.helpers import path_from_project_root, run_icloudpd_test, run_main
 from tests.test_issue_1387_indexing_state_retry import indexing_state_response
 
@@ -339,3 +342,89 @@ class IgnoreIndexingStateEndOfRunTest(TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertIn("All photos and videos have been downloaded", result.output)
         self.assertNotIn("the listing may be incomplete", result.output)
+
+    def test_end_of_run_keeps_both_when_downloads_fail_and_indexing_ignored(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        original_init = PhotoLibrary.__init__
+
+        def init_with_ignored_state(self: PhotoLibrary, *args: Any, **kwargs: Any) -> None:
+            original_init(self, *args, **kwargs)
+            self.indexing_state_ignored = self.ignore_indexing_state
+
+        def failing_download(self: PhotoAsset, _session: Any, _url: str, _start: int) -> Any:
+            raise PyiCloudConnectionErrorException("Cannot connect to Apple iCloud service")
+
+        with (
+            mock.patch.object(PhotoLibrary, "__init__", init_with_ignored_state),
+            mock.patch.object(PhotoAsset, "download", new=failing_download),
+        ):
+            _, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos.yml",
+                [],
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--recent",
+                    "1",
+                    "--skip-videos",
+                    "--skip-live-photos",
+                    "--no-progress-bar",
+                    "--threads-num",
+                    "1",
+                    "--ignore-indexing-state",
+                ],
+            )
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("Not everything was downloaded: 1 file failed", result.output)
+        self.assertIn("The listing may also be incomplete", result.output)
+        self.assertIn("a later run without the option picks up what is missing", result.output)
+        self.assertNotIn("have been downloaded", result.output)
+
+    def test_end_of_run_omits_incomplete_warning_for_missing_index_failure(self) -> None:
+        base_dir = os.path.join(self.fixtures_path, inspect.stack()[0][3])
+        original_init = PhotoLibrary.__init__
+
+        def init_with_missing_index(self: PhotoLibrary, *args: Any, **kwargs: Any) -> None:
+            original_init(self, *args, **kwargs)
+            self.indexing_state_ignored = self.ignore_indexing_state
+            self.indexing_check_failed_on_missing_index = self.ignore_indexing_state
+
+        def failing_download(self: PhotoAsset, _session: Any, _url: str, _start: int) -> Any:
+            raise PyiCloudConnectionErrorException("Cannot connect to Apple iCloud service")
+
+        with (
+            mock.patch.object(PhotoLibrary, "__init__", init_with_missing_index),
+            mock.patch.object(PhotoAsset, "download", new=failing_download),
+        ):
+            _, result = run_icloudpd_test(
+                self.assertEqual,
+                self.root_path,
+                base_dir,
+                "listing_photos.yml",
+                [],
+                [],
+                [
+                    "--username",
+                    "jdoe@gmail.com",
+                    "--password",
+                    "password1",
+                    "--recent",
+                    "1",
+                    "--skip-videos",
+                    "--skip-live-photos",
+                    "--no-progress-bar",
+                    "--threads-num",
+                    "1",
+                    "--ignore-indexing-state",
+                ],
+            )
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("Not everything was downloaded: 1 file failed", result.output)
+        self.assertNotIn("The listing may also be incomplete", result.output)
+        self.assertNotIn("have been downloaded", result.output)
