@@ -762,6 +762,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
 `--only-print-filenames`
     
 :   If specified, no downloading will occur, but only file paths will be printed in the output (no other info goes into the output either). Nothing is deleted, locally or in iCloud.
+    If the run fails, the last errors are written to the standard error output (stderr) and the exit code is 1.
 
     Global option. Can't be combined with [`--watch-with-interval`](watch-with-interval-parameter)
     or [`--prune-orphans`](prune-orphans-parameter) (exit code 2).
