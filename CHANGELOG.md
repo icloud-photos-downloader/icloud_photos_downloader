@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: when files could not be downloaded, the last message of the run says how many, instead of "All photos and videos have been downloaded"; the exit code is still 0
+
 ## 1.37.1 (2026-12-29)
 
 - note: if you upgrade from 1.36.2 or older and use `--auto-delete`, first read the [notes of 1.37.0](https://github.com/icloud-photos-downloader/icloud_photos_downloader/releases/tag/v1.37.0): auto-delete can start deleting local files on accounts where it was skipped until then

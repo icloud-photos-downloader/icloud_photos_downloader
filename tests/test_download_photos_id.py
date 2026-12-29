@@ -666,7 +666,7 @@ class DownloadPhotoNameIDTestCase(TestCase):
                             f"Errors for {filename} size {size}",
                         )
 
-                self.assertIn("All photos and videos have been downloaded", result.output)
+                self.assertIn("Not everything was downloaded: 6 files failed", result.output)
                 self.assertEqual(result.exit_code, 0, "Exit code")
 
     def test_size_fallback_to_original_name_id7(self) -> None:
@@ -1507,7 +1507,7 @@ class DownloadPhotoNameIDTestCase(TestCase):
             result.output,
         )
         self.assertNotIn("Deleted IMG_7409_QVk2Yyt.JPG in iCloud", result.output)
-        self.assertIn("All photos have been downloaded", result.output)
+        self.assertIn("Not everything was downloaded: 1 file failed", result.output)
         # TODO assert cass.all_played
         assert result.exit_code == 0
 
