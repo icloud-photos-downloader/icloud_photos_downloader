@@ -1,5 +1,6 @@
 """Get/set EXIF dates from photos"""
 
+import datetime
 import logging
 import struct
 import typing
@@ -10,6 +11,26 @@ from piexif._exceptions import InvalidImageDataError
 # Writing the three date tags adds about 70-200 bytes to a JPEG; anything larger is not ours
 MAX_DATE_TAGS_SIZE = 1024
 
+EXIF_DATE_FORMAT = "%Y:%m:%d %H:%M:%S"
+
+# Time zones are whole quarter hours apart, from UTC-12:00 to UTC+14:00
+TIME_ZONE_STEP = datetime.timedelta(minutes=15)
+MAX_TIME_ZONE_DIFFERENCE = datetime.timedelta(hours=26)
+
+
+def is_same_date_in_other_time_zone(found: str, date: str) -> bool:
+    """True when two EXIF dates can be the same moment, written in two time zones.
+
+    EXIF dates have no time zone, so only the difference between them can tell."""
+    try:
+        difference = abs(
+            datetime.datetime.strptime(found, EXIF_DATE_FORMAT)
+            - datetime.datetime.strptime(date, EXIF_DATE_FORMAT)
+        )
+    except ValueError:
+        return False
+    return difference <= MAX_TIME_ZONE_DIFFERENCE and not difference % TIME_ZONE_STEP
+
 
 def has_own_exif_date(
     logger: logging.Logger, path: str, date: str, local_size: int, icloud_size: int
@@ -17,7 +38,8 @@ def has_own_exif_date(
     """True when path looks like the iCloud file after --set-exif-datetime wrote date into it.
 
     Writing the date makes the local JPEG a little larger than the one in iCloud, so the
-    name-size check would take it for a different photo and download it again (#380)."""
+    name-size check would take it for a different photo and download it again (#380).
+    The date is written in the local time zone, which can be another one by now (#1568)."""
     if not path.lower().endswith((".jpg", ".jpeg")):
         return False
     if not 0 < local_size - icloud_size <= MAX_DATE_TAGS_SIZE:
@@ -25,7 +47,9 @@ def has_own_exif_date(
     found: str | bytes | None = get_photo_exif(logger, path)
     if isinstance(found, bytes):
         found = found.decode("ascii", errors="replace")
-    return found == date
+    if found is None:
+        return False
+    return found == date or is_same_date_in_other_time_zone(found, date)
 
 
 def get_photo_exif(logger: logging.Logger, path: str) -> str | None:

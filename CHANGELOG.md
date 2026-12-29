@@ -6,6 +6,7 @@
 - feat: `--login-confirmation webui` asks for confirmation in the Web UI before signing in to iCloud, so MFA requests only arrive when expected
 - fix: when a run fails, for example because Apple refuses the sign-in, the web UI and `--webui-api` now say why; they kept showing the result of the run before
 - fix: when a run with `--only-print-filenames` failed, it ended with exit code 1 without saying why; the last errors now go to stderr, and stdout still only has the file names
+- fix: with `--set-exif-datetime`, a JPEG that got its date written under another time zone (`TZ` changed, or after travelling) was downloaded again with a size suffix [#1568](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1568)
 
 ## 1.37.1 (2026-12-29)
 

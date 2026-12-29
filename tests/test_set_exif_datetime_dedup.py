@@ -3,7 +3,8 @@
 Writing the date into a JPEG that has none makes the local file a little larger than the
 one in iCloud. The next run used to take it for a different photo with the same name and
 download it again as IMG_1234-<size>.JPG. A JPEG that is slightly larger and holds
-exactly the date icloudpd would write is now recognised as the same photo.
+the date icloudpd would write, in this or another time zone (#1568), is now recognised
+as the same photo.
 """
 
 import inspect
@@ -54,6 +55,37 @@ class HasOwnExifDateTestCase(TestCase):
 
     def test_other_date(self) -> None:
         self.assertFalse(self.check("2018:07:30 10:00:00", 10072))
+
+    def test_own_date_in_other_time_zone(self) -> None:
+        for date in (
+            "2018:07:31 09:22:24",  # UTC+2, Warsaw
+            "2018:07:31 00:22:24",  # UTC-7, Los Angeles
+            "2018:07:31 13:07:24",  # UTC+5:45, Kathmandu
+            "2018:08:01 09:22:24",  # 26 hours, UTC-12 to UTC+14
+            "2018:07:30 05:22:24",  # 26 hours, UTC+14 to UTC-12
+        ):
+            with self.subTest(date=date):
+                self.assertTrue(self.check(date, 10072))
+
+    def test_date_that_no_time_zone_explains(self) -> None:
+        for date in (
+            "2018:07:31 07:22:25",  # a second later, as in a burst
+            "2018:07:31 08:22:23",
+            "2018:07:31 07:32:24",
+            "2018:08:01 09:37:24",  # 26 hours and a quarter
+            "2018:07:30 05:07:24",
+            "2019:07:31 07:22:24",
+        ):
+            with self.subTest(date=date):
+                self.assertFalse(self.check(date, 10072))
+
+    def test_date_that_is_not_a_date(self) -> None:
+        for date in ("0000:00:00 00:00:00", "2018-07-31 09:22:24", "unknown"):
+            with self.subTest(date=date):
+                self.assertFalse(self.check(date, 10072))
+
+    def test_other_time_zone_but_too_much_larger(self) -> None:
+        self.assertFalse(self.check("2018:07:31 09:22:24", 10000 + MAX_DATE_TAGS_SIZE + 1))
 
     def test_no_date(self) -> None:
         self.assertFalse(self.check(None, 10072))
@@ -113,6 +145,14 @@ class SetExifDatetimeDedupTestCase(TestCase):
 
     def test_file_with_own_date_is_not_downloaded_again(self) -> None:
         output = self.run_with_local_file(inspect.stack()[0][3], OWN_DATE, ICLOUD_SIZE + 72, [])
+        self.assertIn("IMG_7409.JPG already exists", output)
+        self.assertNotIn("deduplicated", output)
+
+    def test_file_dated_in_other_time_zone_is_not_downloaded_again(self) -> None:
+        # written with TZ=Europe/Warsaw; the tests run in UTC
+        output = self.run_with_local_file(
+            inspect.stack()[0][3], "2018:07:31 09:22:24", ICLOUD_SIZE + 72, []
+        )
         self.assertIn("IMG_7409.JPG already exists", output)
         self.assertNotIn("deduplicated", output)
 
