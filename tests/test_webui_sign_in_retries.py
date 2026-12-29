@@ -11,9 +11,8 @@ from unittest import TestCase, mock
 
 from requests.exceptions import ChunkedEncodingError
 
-from icloudpd.base import _process_all_users_once
+from icloudpd.base import _process_all_users_once, create_logger
 from icloudpd.cli import parse
-from icloudpd.logger import setup_logger
 from icloudpd.status import Status, StatusExchange
 from pyicloud_ipd.exceptions import (
     PyiCloudAPIResponseException,
@@ -110,7 +109,9 @@ class SignInRetriesTestCase(TestCase):
                 + list(arguments)
             )
             try:
-                return _process_all_users_once(*config, setup_logger(), self.exchange)
+                # like a real run; it also turns the logger on again, which an earlier test
+                # with --only-print-filenames leaves disabled
+                return _process_all_users_once(*config, create_logger(config[0]), self.exchange)
             finally:
                 self.notifications = notify.call_count
 

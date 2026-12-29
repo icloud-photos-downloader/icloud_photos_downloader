@@ -33,7 +33,14 @@ if (platformKey in knownPlatforms) {
     var { pkgName, subPath } = knownPlatforms[platformKey];
     var binPath = require.resolve(`${pkgName}/${subPath}`);
     fs.chmodSync(binPath, 493);
-    require("child_process").execFileSync(binPath, process.argv.slice(2), { stdio: "inherit" });
+    // icloudpd prints its own errors: an exception here would add a stack trace with the whole command
+    // line, including --password
+    var result = require("child_process").spawnSync(binPath, process.argv.slice(2), { stdio: "inherit" });
+    if (result.error) {
+        console.error(result.error.message);
+    }
+    // no status: it could not start, or a signal ended it
+    process.exitCode = result.status === null ? 1 : result.status;
 } else {
     throw new Error(`Unsupported platform: '${platformKey}'`);
 }
