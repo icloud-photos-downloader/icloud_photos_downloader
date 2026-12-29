@@ -59,6 +59,8 @@ class StatusExchange:
                 Status.SUPPLIED_MFA if self._status == Status.NEED_MFA else Status.SUPPLIED_PASSWORD
             )
             self._error = None
+            # a request for a new code that the loop has not looked at yet is moot: the code was entered
+            self._resend_requested = False
             return True
 
     def request_resend(self, now: float | None = None) -> str:

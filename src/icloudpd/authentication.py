@@ -6,10 +6,16 @@ import time
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
+from requests.exceptions import RequestException
+
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.status import Status, StatusExchange
 from pyicloud_ipd.base import PyiCloudService
-from pyicloud_ipd.exceptions import PyiCloudFailedLoginException, PyiCloudFailedMFAException
+from pyicloud_ipd.exceptions import (
+    PyiCloudException,
+    PyiCloudFailedLoginException,
+    PyiCloudFailedMFAException,
+)
 
 
 def prompt_int_range(message: str, default: str, min_val: int, max_val: int) -> int:
@@ -320,9 +326,15 @@ def request_2fa_web(
         if status == Status.NEED_MFA:
             if status_exchange.take_resend():
                 # the user missed the code and pressed "Send a new code" in the web UI
-                if icloud.trigger_push_notification():
+                try:
+                    requested = icloud.trigger_push_notification()
+                except (PyiCloudException, RequestException) as error:
+                    # a dropped connection or a 503 must not end the sign-in: the page keeps waiting
+                    logger.warning("Could not ask Apple for a new two-factor code: %s", error)
+                    requested = None
+                if requested:
                     logger.info("A new two-factor code was requested")
-                else:
+                elif requested is not None:
                     logger.warning("Apple did not accept the request for a new two-factor code")
             time.sleep(1)
             continue
