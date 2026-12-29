@@ -8,8 +8,16 @@ import piexif
 from piexif._exceptions import InvalidImageDataError
 
 # What piexif raises on a damaged EXIF block: struct.error when it is cut short
-# (hMatoba/Piexif#129), TypeError when a value has the wrong type
-EXIF_ERRORS = (ValueError, InvalidImageDataError, struct.error, TypeError)
+# (hMatoba/Piexif#129), TypeError when a value has the wrong type. piexif.dump also raises
+# IndexError on a rational without values and UnboundLocalError on one stored as a float
+EXIF_ERRORS = (
+    ValueError,
+    InvalidImageDataError,
+    struct.error,
+    TypeError,
+    IndexError,
+    UnboundLocalError,
+)
 
 # Writing the three date tags adds about 70-200 bytes to a JPEG; anything larger is not ours
 MAX_DATE_TAGS_SIZE = 1024
