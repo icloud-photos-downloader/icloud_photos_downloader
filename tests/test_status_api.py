@@ -5,7 +5,13 @@ from typing import Any, Tuple
 from unittest import TestCase, mock
 
 from icloudpd.activity import ActivityLog
-from icloudpd.base import _run_pass, run_with_configs
+from icloudpd.base import (
+    MAX_WEBUI_ERROR_LENGTH,
+    _run_pass,
+    run_with_configs,
+    show_failed_run_in_webui,
+    update_auth_error_in_webui,
+)
 from icloudpd.cli import parse
 from icloudpd.server import create_app
 from icloudpd.status import Status, StatusExchange
@@ -115,6 +121,38 @@ class StatusApiTestCase(FreshActivityLogTestCase):
         answer = client.get("/api/status")
         self.assertNotIn(b"someone@example.com", answer.data)
         self.assertNotIn("current_user", answer.get_json())
+
+    def test_the_apple_id_is_not_part_of_the_reason_of_a_failed_run(self) -> None:
+        exchange = StatusExchange()
+        with tempfile.TemporaryDirectory() as cookie_directory:
+            global_config, user_configs = parse(
+                ["--webui-api", "--mfa-provider", "webui", "--password-provider", "parameter"]
+                + ["-u", "someone@example.com", "--auth-only"]
+                + ["--cookie-directory", cookie_directory]
+            )
+            _run_pass(global_config, user_configs, logging.getLogger("test"), exchange)
+        client = create_app(logging.getLogger("test"), exchange).test_client()
+        message = client.get("/api/status").get_json()["progress"]["last_message"]
+        self.assertTrue(message.startswith("Sync failed: Cannot log in as ***: "), message)
+
+    def test_errors_are_masked_and_cut(self) -> None:
+        exchange, client = make_client(api=True)
+        exchange.set_current_user("someone@example.com")
+        # the Apple ID is where the message is cut, so a part of it could be left
+        filler = "x" * (MAX_WEBUI_ERROR_LENGTH - 10)
+        for error in (f"{filler} Someone@Example.com refused", "<html>\n" + "y" * 5000):
+            with self.subTest(error=error[-30:]):
+                exchange.replace_status(Status.NO_INPUT_NEEDED, Status.CHECKING_PASSWORD)
+                self.assertTrue(update_auth_error_in_webui(exchange, error))
+                show_failed_run_in_webui(exchange, error)
+                answer = client.get("/api/status").get_json()
+                self.assertEqual(
+                    answer["progress"]["last_message"], f"Sync failed: {answer['error']}"
+                )
+                self.assertNotIn("someone", answer["error"].lower())
+                self.assertNotIn("\n", answer["error"])
+                self.assertLessEqual(len(answer["error"]), MAX_WEBUI_ERROR_LENGTH)
+                self.assertTrue(answer["error"].endswith("…"))
 
     def test_activity_lists_the_downloaded_files_newest_first(self) -> None:
         _, client = make_client(api=True)
@@ -243,6 +281,7 @@ class WebuiApiWithoutServerTestCase(FreshActivityLogTestCase):
             (["--webui-api"], True),
             (["--webui-api", "--mfa-provider", "webui"], False),
             (["--webui-api", "--password-provider", "webui"], False),
+            (["--webui-api", "--login-confirmation", "webui"], False),
         ):
             with self.subTest(extra=extra):
                 global_config, user_configs = parse(["-d", "/x", "-u", "a@b.c", *extra])

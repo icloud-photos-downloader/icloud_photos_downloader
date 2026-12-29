@@ -531,6 +531,8 @@ class DownloadPhotoTestCase(TestCase):
             "Cannot connect to Apple iCloud service",
             result.output,
         )
+        self.assertIn("Not everything was downloaded: 1 file failed", result.output)
+        self.assertNotIn("have been downloaded", result.output)
         self.assertEqual(0, result.exit_code)
 
     def test_handle_session_error_during_download(self) -> None:
@@ -764,7 +766,7 @@ class DownloadPhotoTestCase(TestCase):
                             f"Errors for {filename} size {size}",
                         )
 
-                self.assertIn("All photos and videos have been downloaded", result.output)
+                self.assertIn("Not everything was downloaded: 6 files failed", result.output)
                 self.assertEqual(result.exit_code, 0, "Exit code")
 
     def test_size_fallback_to_original(self) -> None:
@@ -1772,7 +1774,7 @@ class DownloadPhotoTestCase(TestCase):
             result.output,
         )
         self.assertNotIn("Deleted IMG_7409.JPG in iCloud", result.output)
-        self.assertIn("All photos have been downloaded", result.output)
+        self.assertIn("Not everything was downloaded: 1 file failed", result.output)
         # TODO assert cass.all_played
         assert result.exit_code == 0
 

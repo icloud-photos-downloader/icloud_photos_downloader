@@ -6,6 +6,7 @@ import time
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
+from icloudpd.login_confirmation import LoginConfirmation
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from icloudpd.status import Status, StatusExchange
@@ -73,11 +74,13 @@ def authenticator(
     adp_web_access: bool = False,
     ignore_indexing_state: bool = False,
     mfa_auto_push: bool = True,
+    login_confirmation: LoginConfirmation = LoginConfirmation.NONE,
 ) -> PyiCloudService:
     """Authenticate with iCloud username and password"""
     logger.debug("Authenticating...")
     valid_password: List[str] = []
     password_sources: List[str] = []
+    login_confirmed: List[bool] = []
 
     def password_provider(username: str, valid_password: List[str]) -> str | None:
         for name, _pair in password_providers.items():
@@ -89,11 +92,23 @@ def authenticator(
                 return password
         return None
 
+    def confirmed_password_provider(
+        username: str, valid_password: List[str], login_confirmed: List[bool]
+    ) -> str | None:
+        # PyiCloudService asks for the password only when a fresh login is needed, so this is the
+        # last moment before credentials are sent to Apple. It asks once for every login, also
+        # when the session expires during the run, so one confirmation never covers two of them
+        request_login_confirmation_web(logger, status_exchange, username, notificator)
+        login_confirmed.append(True)
+        return password_provider(username, valid_password)
+
     try:
         icloud = PyiCloudService(
             domain,
             username,
-            partial(password_provider, username, valid_password),
+            partial(confirmed_password_provider, username, valid_password, login_confirmed)
+            if login_confirmation == LoginConfirmation.WEBUI
+            else partial(password_provider, username, valid_password),
             response_observer,
             cookie_directory=cookie_directory,
             client_id=client_id,
@@ -115,10 +130,12 @@ def authenticator(
 
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        # Whoever just entered the password or a code in the web UI was notified before that, and
-        # gets the form for the code in the same place
+        # Whoever just pressed Start, or entered the password or a code in the web UI, was notified
+        # before that, and gets the form for the code in the same place
         somebody_there = (
-            password_sources[-1:] == [PasswordProvider.WEBUI.value] or status_exchange.is_attended()
+            bool(login_confirmed)
+            or password_sources[-1:] == [PasswordProvider.WEBUI.value]
+            or status_exchange.is_attended()
         )
         if not (somebody_there and mfa_provider == MFAProvider.WEBUI):
             notificator()
@@ -137,6 +154,31 @@ def authenticator(
         icloud.request_pcs_consent("photos")
 
     return icloud
+
+
+def request_login_confirmation_web(
+    logger: logging.Logger,
+    status_exchange: StatusExchange,
+    username: str,
+    notificator: Callable[..., None],
+) -> None:
+    """Wait for the user to start sign-in from Webui, so MFA prompts only arrive when expected."""
+    logger.info(f"Session expired for {username}, waiting for sign-in confirmation in WebUI")
+    # when a session expires during a run, nothing says that the password from the web UI was
+    # accepted; see get_password_from_webui
+    status_exchange.replace_status(Status.CHECKING_PASSWORD, Status.NO_INPUT_NEEDED)
+    if not status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.NEED_LOGIN_CONFIRMATION):
+        raise PyiCloudFailedLoginException(
+            f"Expected NO_INPUT_NEEDED, but got {status_exchange.get_status()}"
+        )
+    # Nobody has to be called when sign-in is retried right after an attempt in the web UI
+    if not status_exchange.is_attended():
+        notificator(webui=True, confirmation_needed=True)
+
+    # wait for input
+    while not status_exchange.replace_status(Status.LOGIN_CONFIRMED, Status.NO_INPUT_NEEDED):
+        time.sleep(1)
+    logger.info("Sign-in confirmed in WebUI")
 
 
 def request_security_key(

@@ -4,7 +4,7 @@ from functools import partial
 from typing import Any, Callable
 from unittest import TestCase, mock
 
-from icloudpd.authentication import authenticator
+from icloudpd.authentication import authenticator, request_login_confirmation_web
 from icloudpd.base import (
     _process_all_users_once,
     get_password_from_webui,
@@ -142,6 +142,52 @@ class SignInFromCommandLineTestCase(TestCase):
         self.assertIn("Password needed", emails_before_password[0])
         self.assertTrue(emails_before_password[0].endswith("\n\nhttp://nas.local:8080"))
 
+    def test_password_after_login_confirmation_does_not_notify_twice(self) -> None:
+        """Whoever pressed Start gets the form for the password in the same place"""
+        global_config, user_configs = parse(
+            ["--password-provider", "webui", "--login-confirmation", "webui"]
+            + ["--username", "jdoe@example.com", "--notification-email", "jdoe@example.com"]
+            + ["--auth-only"]
+        )
+        status_exchange = StatusExchange()
+        waited_for: list[Status] = []
+
+        def service(
+            _domain: str, _user: str, password: Callable[[], str], *_: Any, **__: Any
+        ) -> Any:
+            self.assertEqual(password(), "password1")
+            return mock.Mock(requires_2fa=False, requires_2sa=False)
+
+        def answer(_seconds: float) -> None:
+            waited_for.append(status_exchange.get_status())
+            if not status_exchange.confirm_login():
+                status_exchange.set_payload("password1")
+
+        with (
+            mock.patch("icloudpd.authentication.PyiCloudService", side_effect=service),
+            mock.patch("smtplib.SMTP") as smtp,
+            mock.patch("icloudpd.base.time.sleep", side_effect=answer),
+        ):
+            _process_all_users_once(global_config, user_configs, setup_logger(), status_exchange)
+
+        self.assertEqual(waited_for, [Status.NEED_LOGIN_CONFIRMATION, Status.NEED_PASSWORD])
+        smtp().sendmail.assert_called_once()
+        email = smtp().sendmail.call_args.args[2]
+        self.assertIn("Subject: icloud_photos_downloader: Sign-in confirmation needed\n", email)
+
+    def test_login_confirmation_after_an_error_does_not_notify_again(self) -> None:
+        status_exchange = StatusExchange()
+        status_exchange.replace_status(Status.NO_INPUT_NEEDED, Status.CHECKING_PASSWORD)
+        status_exchange.set_error("Invalid email/password combination.")
+        notificator = mock.Mock()
+        with mock.patch(
+            "icloudpd.authentication.time.sleep",
+            side_effect=lambda _: status_exchange.confirm_login(),
+        ):
+            request_login_confirmation_web(setup_logger(), status_exchange, "jdoe", notificator)
+        notificator.assert_not_called()
+        self.assertEqual(status_exchange.get_status(), Status.NO_INPUT_NEEDED)
+
 
 class NotificationTextTestCase(TestCase):
     def _email(self, **kwargs: Any) -> str:
@@ -168,6 +214,14 @@ class NotificationTextTestCase(TestCase):
         self.assertIn("Subject: icloud_photos_downloader: Password needed\n", email)
         self.assertIn("needs the iCloud password of jdoe@example.com.\n", email)
         self.assertNotIn("run the script manually", email)
+
+    def test_login_confirmation_needed(self) -> None:
+        email = self._email(webui=True, confirmation_needed=True, webui_url="http://nas.local:8080")
+        self.assertIn("Subject: icloud_photos_downloader: Sign-in confirmation needed\n", email)
+        self.assertIn("needs to sign in to iCloud as jdoe@example.com.\n", email)
+        self.assertIn("press Start in the web UI", email)
+        self.assertNotIn("has expired", email)
+        self.assertTrue(email.endswith("\n\nhttp://nas.local:8080"))
 
     def test_code_in_webui(self) -> None:
         email = self._email(webui=True)

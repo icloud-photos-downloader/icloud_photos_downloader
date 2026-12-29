@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from icloudpd.log_level import LogLevel
+from icloudpd.login_confirmation import LoginConfirmation
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from pyicloud_ipd.file_match import FileMatchPolicy
@@ -89,3 +90,4 @@ class GlobalConfig:
     webui_host: str = "0.0.0.0"
     webui_api: bool = False
     webui_url: str | None = None
+    login_confirmation: LoginConfirmation = LoginConfirmation.NONE

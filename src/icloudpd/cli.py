@@ -22,6 +22,7 @@ from icloudpd.base import (
 )
 from icloudpd.config import GlobalConfig, UserConfig
 from icloudpd.log_level import LogLevel
+from icloudpd.login_confirmation import LoginConfirmation
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from icloudpd.prune import MEDIA_EXTENSIONS
@@ -486,6 +487,14 @@ def add_global_options(parser: argparse.ArgumentParser) -> argparse.ArgumentPars
         type=lower,
     )
     cloned.add_argument(
+        "--login-confirmation",
+        help="Ask for confirmation before signing in to iCloud when the session is missing or expired. "
+        "`webui` waits for the Start button in the WebUI. Default: %(default)s",
+        choices=["none", "webui"],
+        default="none",
+        type=lower,
+    )
+    cloned.add_argument(
         "--mfa-no-auto-push",
         help="With --mfa-provider console, do not send the sign-in prompt to your Apple devices "
         "before asking for the code, so the code can be sent by SMS without a prompt appearing",
@@ -705,6 +714,7 @@ def parse(args: Sequence[str]) -> Tuple[GlobalConfig, Sequence[UserConfig]]:
             mfa_auto_push=not global_ns.mfa_no_auto_push,
             webui_host=global_ns.webui_host,
             webui_url=global_ns.webui_url,
+            login_confirmation=LoginConfirmation(global_ns.login_confirmation),
         ),
         user_nses,
     )
