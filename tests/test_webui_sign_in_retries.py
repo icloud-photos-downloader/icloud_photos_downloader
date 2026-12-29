@@ -22,14 +22,15 @@ from pyicloud_ipd.exceptions import (
 )
 
 RIGHT, OLD = "right-password", "old-password"
+START = "press Start"  # instead of typing something, with --login-confirmation webui
 
 
 class NobodyThere(BaseException):
     """icloudpd waits for input, and nobody gives it"""
 
 
-def refusal(code: str) -> PyiCloudFailedLoginException:
-    body = f'{{"serviceErrors": [{{"code": "{code}", "message": "Refused by Apple"}}]}}'
+def refusal(code: str, message: str = "Refused by Apple") -> PyiCloudFailedLoginException:
+    body = f'{{"serviceErrors": [{{"code": "{code}", "message": "{message}"}}]}}'
     return PyiCloudFailedLoginException(
         "Invalid email/password combination.", PyiCloudAPIResponseException(body, "401")
     )
@@ -89,6 +90,9 @@ class SignInRetriesTestCase(TestCase):
             if not entered:
                 raise NobodyThere
             given = entered.pop(0)
+            if given == START:
+                self.assertTrue(self.exchange.confirm_login())
+                return
             self.assertEqual(self.exchange.set_payload(given), bool(given))
 
         def save(_user: str, password: str) -> None:
@@ -280,3 +284,53 @@ class SignInRetriesTestCase(TestCase):
         # the first one is locked; the second one signs in without its error
         self.assertEqual(len(self.passwords), 2)
         self.assertIsNone(self.exchange.get_error())
+
+    def test_every_expired_session_during_a_run_asks_for_start(self) -> None:
+        def expires_twice(password: Callable[[], str]) -> None:
+            self.assertEqual(password(), RIGHT)
+            self.assertEqual(password(), RIGHT)
+            raise NobodyThere
+
+        self.during_run = [expires_twice]
+        options = ["--password-provider", "webui", "--login-confirmation", "webui"]
+        with self.assertRaises(NobodyThere):
+            self.run_once(*options, entered=[START, RIGHT] * 3)
+        self.assertEqual(
+            [status for status, _ in self.asked],
+            [Status.NEED_LOGIN_CONFIRMATION, Status.NEED_PASSWORD] * 3,
+        )
+        self.assertEqual(self.notifications, 3)
+
+    def test_refused_password_after_start_does_not_notify_again(self) -> None:
+        options = ["--password-provider", "keyring", "--password-provider", "webui"]
+        options += ["--login-confirmation", "webui"]
+        self.assertEqual(self.run_once(*options, entered=[START, START, RIGHT]), 0)
+        self.assertEqual(self.passwords, [OLD, RIGHT])
+        # whoever pressed Start is still there, and sees why it is asked for again
+        self.assertEqual(self.notifications, 1)
+        self.assertEqual(self.asked[1][0], Status.NEED_LOGIN_CONFIRMATION)
+        self.assertIn("Refused by Apple", str(self.asked[1][1]))
+
+    def test_the_apple_id_is_masked_when_the_password_is_asked_again(self) -> None:
+        self.refused_with = lambda password: (
+            None if password == RIGHT else refusal("-20101", "jdoe@example.com is refused")
+        )
+        providers = ["--password-provider", "keyring", "--password-provider", "webui"]
+        self.run_once(*providers, entered=["typo", RIGHT])
+        self.assertEqual(len(self.asked), 2)
+        for _, error in self.asked:
+            self.assertIn("*** is refused", str(error))
+
+    def test_the_web_ui_says_why_a_sign_in_ended_the_run(self) -> None:
+        for error, reason in (
+            (ChunkedEncodingError("cut off"), "interrupted during the sign-in: cut off"),
+            (PyiCloudConnectionErrorException("no connection"), "no connection"),
+            (refusal("-20209"), "Refused by Apple"),
+        ):
+            with self.subTest(type(error).__name__):
+                self.setUp()
+                self.refused_with = lambda _password, error=error: error  # type: ignore[misc]
+                self.run_once("--password-provider", "keyring", entered=[])
+                message = self.exchange.get_progress().photos_last_message
+                self.assertTrue(message.startswith("Sync failed: "), message)
+                self.assertIn(reason, message)

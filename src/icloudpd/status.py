@@ -14,6 +14,8 @@ class Status(Enum):
     NEED_PASSWORD = "need_password"
     SUPPLIED_PASSWORD = "supplied_password"
     CHECKING_PASSWORD = "checking_password"
+    NEED_LOGIN_CONFIRMATION = "need_login_confirmation"
+    LOGIN_CONFIRMED = "login_confirmed"
 
     def __str__(self) -> str:
         return self.name
@@ -42,6 +44,9 @@ class StatusExchange:
                 return True
             else:
                 return False
+
+    def confirm_login(self) -> bool:
+        return self.replace_status(Status.NEED_LOGIN_CONFIRMATION, Status.LOGIN_CONFIRMED)
 
     def restart_sign_in(self, error: str | None = None, attended: bool = False) -> None:
         """Forget what an earlier sign-in left behind: nobody is asked for anything yet. `error` is
@@ -104,6 +109,7 @@ class StatusExchange:
                 Status.NO_INPUT_NEEDED,
                 Status.NEED_PASSWORD,
                 Status.NEED_MFA,
+                Status.NEED_LOGIN_CONFIRMATION,
             ]:
                 return None
 

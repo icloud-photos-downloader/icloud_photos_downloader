@@ -56,6 +56,7 @@ from icloudpd.counter import Counter
 from icloudpd.email_notifications import send_2sa_notification
 from icloudpd.filename_policies import build_filename_with_policies, create_filename_builder
 from icloudpd.log_level import LogLevel
+from icloudpd.login_confirmation import LoginConfirmation
 from icloudpd.mfa_provider import MFAProvider
 from icloudpd.password_provider import PasswordProvider
 from icloudpd.paths import clean_windows_filename, local_download_path, remove_unicode_chars
@@ -255,8 +256,32 @@ def log_sign_in_hints(
     )
 
 
+# Apple's answer can be a whole HTML page; the log has it in full
+MAX_WEBUI_ERROR_LENGTH = 300
+
+
+def error_for_webui(status_exchange: StatusExchange, error: str) -> str:
+    """The error without the Apple ID, which --webui-api doesn't give away, and not too long"""
+    username = status_exchange.get_current_user()
+    if username:
+        # before cutting, which could leave a part of it; Apple may answer in another case
+        error = re.sub(re.escape(username), "***", error, flags=re.IGNORECASE)
+    error = " ".join(error.split())
+    if len(error) > MAX_WEBUI_ERROR_LENGTH:
+        error = error[: MAX_WEBUI_ERROR_LENGTH - 1].rstrip() + "…"
+    return error
+
+
 def update_auth_error_in_webui(status_exchange: StatusExchange, error: str) -> bool:
-    return status_exchange.set_error(error)
+    return status_exchange.set_error(error_for_webui(status_exchange, error))
+
+
+def show_failed_run_in_webui(status_exchange: StatusExchange, error: str) -> None:
+    """Say why the run failed, instead of the result of an earlier one, until the next run"""
+    progress = status_exchange.get_progress()
+    # the page hides the message behind the progress of a download that was interrupted halfway
+    progress.reset()
+    progress.photos_last_message = f"Sync failed: {error_for_webui(status_exchange, error)}"
 
 
 # def get_click_param_by_name(_name: str, _params: List[Parameter]) -> Optional[Parameter]:
@@ -367,15 +392,17 @@ def run_with_configs(global_config: GlobalConfig, user_configs: Sequence[UserCon
     # Create shared status exchange for web server and progress tracking
     shared_status_exchange = StatusExchange()
 
-    # Check if any user needs web server (webui for MFA or passwords)
-    needs_web_server = global_config.mfa_provider == MFAProvider.WEBUI or any(
-        provider == PasswordProvider.WEBUI for provider in global_config.password_providers
+    # Check if any user needs web server (webui for MFA, passwords, or login confirmation)
+    needs_web_server = (
+        global_config.mfa_provider == MFAProvider.WEBUI
+        or global_config.login_confirmation == LoginConfirmation.WEBUI
+        or any(provider == PasswordProvider.WEBUI for provider in global_config.password_providers)
     )
 
     if global_config.webui_api and not needs_web_server:
         logger.warning(
-            "--webui-api has no effect: the web server only starts when 'webui' is the MFA provider "
-            "or a password provider"
+            "--webui-api has no effect: the web server only starts when 'webui' is the MFA provider, "
+            "a password provider or the login confirmation"
         )
 
     # Start web server ONCE if needed, outside all loops
@@ -510,7 +537,11 @@ def _process_all_users_once(
                             get_password_from_webui,
                             logger,
                             status_exchange,
-                            partial(notificator, webui=True, password_needed=True),
+                            # Whoever pressed Start was notified right before, and gets the form
+                            # for the password in the same place
+                            (lambda: None)
+                            if global_config.login_confirmation == LoginConfirmation.WEBUI
+                            else partial(notificator, webui=True, password_needed=True),
                         ),
                         partial(update_password_status_in_webui, status_exchange),
                     )
@@ -795,6 +826,7 @@ def notificator_builder(
     webui: bool = False,
     password_needed: bool = False,
     webui_url: str | None = None,
+    confirmation_needed: bool = False,
 ) -> None:
     try:
         if notification_script is not None:
@@ -816,12 +848,18 @@ def notificator_builder(
                 webui=webui,
                 password_needed=password_needed,
                 webui_url=webui_url,
+                confirmation_needed=confirmation_needed,
             )
         else:
             pass
     except Exception as error:
         logger.error(
-            "Notification of the required %s failed", "password" if password_needed else "MFA"
+            "Notification of the required %s failed",
+            "sign-in confirmation"
+            if confirmation_needed
+            else "password"
+            if password_needed
+            else "MFA",
         )
         logger.debug(error)
 
@@ -2019,7 +2057,9 @@ def core_single_run(
     error_to_show: str | None = None
     attended = False
     while True:  # retry loop (not watch - only for immediate retries)
-        status_exchange.restart_sign_in(error_to_show, attended)
+        status_exchange.restart_sign_in(
+            error_for_webui(status_exchange, error_to_show) if error_to_show else None, attended
+        )
         signed_in = False
         auto_delete_manifest: AutoDeleteManifest | None = None
         prune_snapshot: PruneSnapshot | None = None
@@ -2046,6 +2086,7 @@ def core_single_run(
                 user_config.adp_web_access,
                 user_config.ignore_indexing_state,
                 global_config.mfa_auto_push,
+                global_config.login_confirmation,
             )
             signed_in = True
             refused_passwords.clear()  # for a session that expires later in this run
@@ -2774,8 +2815,13 @@ def core_single_run(
                 provider, password = given
                 if provider in STORED_PASSWORDS:
                     refused_passwords.add(password)
-                error_to_show, attended = sign_in_error, False
+                # with --login-confirmation somebody has just pressed Start
+                error_to_show, attended = (
+                    sign_in_error,
+                    not signed_in and global_config.login_confirmation == LoginConfirmation.WEBUI,
+                )
                 continue
+            show_failed_run_in_webui(status_exchange, sign_in_error)
             return 1
         except PyiCloudFailedMFAException as error:
             logger.error(str(error))
@@ -2783,6 +2829,7 @@ def core_single_run(
             if update_auth_error_in_webui(status_exchange, str(error)):
                 error_to_show, attended = str(error), not signed_in
                 continue
+            show_failed_run_in_webui(status_exchange, str(error))
             return 1
         except (
             PyiCloudServiceNotActivatedException,
@@ -2796,6 +2843,7 @@ def core_single_run(
                 # it happened while something from the web UI was checked: it asks again
                 error_to_show, attended = str(error), not signed_in
                 continue
+            show_failed_run_in_webui(status_exchange, str(error))
             return 1
         except (
             ChunkedEncodingError,
@@ -2808,6 +2856,10 @@ def core_single_run(
                 if update_auth_error_in_webui(status_exchange, str(error)):
                     error_to_show, attended = str(error), True
                     continue
+                show_failed_run_in_webui(
+                    status_exchange,
+                    f"Connection to iCloud was interrupted during the sign-in: {error}",
+                )
                 return 1
             logger.debug(error)
             logger.debug("Retrying...")

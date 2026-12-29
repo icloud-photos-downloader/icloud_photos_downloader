@@ -1,4 +1,4 @@
-"""Send an email notification when 2SA is expired or a password is needed"""
+"""Send an email notification when 2SA is expired, or a password or confirmation is needed"""
 
 import datetime
 import logging
@@ -20,8 +20,9 @@ def send_2sa_notification(
     webui: bool = False,
     password_needed: bool = False,
     webui_url: str | None = None,
+    confirmation_needed: bool = False,
 ) -> None:
-    """Send an email notification when 2SA is expired or the web UI waits for the password"""
+    """Send an email notification when 2SA is expired or the web UI waits for the password or Start"""
     to_addr = cast(str, to_addr if to_addr is not None else smtp_email)
     from_addr = (
         from_addr
@@ -30,7 +31,11 @@ def send_2sa_notification(
     )
     logger.info(
         "Sending '%s' notification via email...",
-        "password needed" if password_needed else "two-step expired",
+        "sign-in confirmation needed"
+        if confirmation_needed
+        else "password needed"
+        if password_needed
+        else "two-step expired",
     )
     smtp = smtplib.SMTP(smtp_host, smtp_port)
     smtp.set_debuglevel(0)
@@ -43,7 +48,14 @@ def send_2sa_notification(
     if smtp_email is not None and smtp_password is not None:
         smtp.login(smtp_email, smtp_password)
 
-    if password_needed:
+    if confirmation_needed:
+        subj = "icloud_photos_downloader: Sign-in confirmation needed"
+        reason = f"The icloud_photos_downloader script needs to sign in to iCloud as {username}."
+        action = (
+            "Please press Start in the web UI when you are ready to approve the sign-in. "
+            "The password or a two-factor authentication code may be needed too."
+        )
+    elif password_needed:
         subj = "icloud_photos_downloader: Password needed"
         reason = f"The icloud_photos_downloader script needs the iCloud password of {username}."
         action = (

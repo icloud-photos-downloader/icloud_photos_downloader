@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: when files could not be downloaded, the last message of the run says how many, instead of "All photos and videos have been downloaded"; the exit code is still 0
+- feat: `--login-confirmation webui` asks for confirmation in the Web UI before signing in to iCloud, so MFA requests only arrive when expected
+- fix: when a run fails, for example because Apple refuses the sign-in, the web UI and `--webui-api` now say why; they kept showing the result of the run before
 
 ## 1.37.1 (2026-12-29)
 
