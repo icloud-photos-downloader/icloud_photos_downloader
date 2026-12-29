@@ -35,4 +35,4 @@ This changes the downloaded file, so it is no longer identical to the one in iCl
 A JPEG that got its date written is recognised as the same photo on the next run and is no longer downloaded again with a size suffix
 ```
 
-This works as long as the date `icloudpd` would write stays the same; with the default [`--file-match-policy`](file-match-policy-parameter), changing the time zone between runs (see [Folder Structure](folder-structure)) makes `icloudpd` download such files again with a size suffix.
+This also works when the time zone changed between runs: the date in the file may differ from the one `icloudpd` would write now by the difference between two time zones (a whole number of quarter hours, at most 26 hours). A time zone change can also move a photo to another day and so to another folder (see [Folder Structure](folder-structure)); it is then downloaded again to that folder.
