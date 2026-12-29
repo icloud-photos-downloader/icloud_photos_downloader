@@ -115,10 +115,12 @@ def authenticator(
 
     if icloud.requires_2fa:
         logger.info("Two-factor authentication is required (2fa)")
-        # Whoever just entered the password in the web UI was notified before that, and gets
-        # the form for the code in the same place
-        password_from_webui = password_sources[-1:] == [PasswordProvider.WEBUI.value]
-        if not (password_from_webui and mfa_provider == MFAProvider.WEBUI):
+        # Whoever just entered the password or a code in the web UI was notified before that, and
+        # gets the form for the code in the same place
+        somebody_there = (
+            password_sources[-1:] == [PasswordProvider.WEBUI.value] or status_exchange.is_attended()
+        )
+        if not (somebody_there and mfa_provider == MFAProvider.WEBUI):
             notificator()
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
