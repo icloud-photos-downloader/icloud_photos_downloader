@@ -1087,9 +1087,9 @@ class PyiCloudService:
     def request_pcs_consent(self, app_name: str = "photos", timeout_seconds: int = 120) -> None:
         """Replay the icloud.com sequence that unlocks PCS protected data (Advanced Data Protection).
 
-        Needs "Access iCloud Data on the Web" enabled on the account. The first call sends a
-        notification to the user's Apple devices that must be approved; once consented, later
-        calls skip straight to requestPCS.
+        Needs "Access iCloud Data on the Web" enabled on the account. Without a valid
+        approval, it sends a notification to the user's Apple devices that must be approved. Apple
+        ends the approval after a while (#1600); until then, calls skip straight to requestPCS.
         """
         workflow = {"workflowUuid": str(uuid4()).upper()}
         params = {**self.params, "clientId": self.client_id}

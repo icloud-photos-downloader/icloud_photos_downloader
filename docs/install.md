@@ -15,7 +15,7 @@ There are three ways to run `icloudpd`:
 Check these settings on your iPhone or iPad first, otherwise Apple's servers return an `ACCESS_DENIED` error:
 
 - **Access iCloud Data on the Web:** enable `Settings > [your name] > iCloud > Access iCloud Data on the Web`
-- **Advanced Data Protection (ADP):** either disable `Settings > [your name] > iCloud > Advanced Data Protection`, or keep it enabled and run with [`--adp-web-access`](adp-web-access-parameter) (see [Authentication](authentication))
+- **Advanced Data Protection (ADP):** either disable `Settings > [your name] > iCloud > Advanced Data Protection`, or keep it enabled and run with [`--adp-web-access`](adp-web-access-parameter) (see [ADP](adp)); you then have to approve most runs on an Apple device
 
 (which-file)=
 ## Which file do I download?

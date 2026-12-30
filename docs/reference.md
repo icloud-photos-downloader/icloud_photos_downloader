@@ -489,7 +489,7 @@ code 2 without doing anything. The rejected combinations are listed with each op
 (adp-web-access-parameter)=
 `--adp-web-access`
     
-:   Requests iCloud web access consent after authentication, which is required for accounts with Advanced Data Protection (ADP). Needs `Access iCloud Data on the Web` enabled on the account. The first run asks you to approve a notification on an Apple device. See [ADP](authentication.md).
+:   Requests iCloud web access consent after authentication, which is required for accounts with Advanced Data Protection (ADP). Needs `Access iCloud Data on the Web` enabled on the account. You approve a notification on an Apple device, and again when Apple ends the approval, which can be before the next run. See [ADP](adp).
 
     ```{versionadded} 1.33.0
     ```
