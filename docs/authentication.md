@@ -163,6 +163,7 @@ After deleting the password, `icloud` continues and asks for the password to sig
 Use `icloud`, not `icloudpd`
 ```
 
+(keyring-on-servers)=
 ### Keyring on Servers and in Docker
 
 On a machine without a desktop keyring (a headless Linux server, a NAS, or the Docker image), the keyring falls back to a plain text file, `~/.local/share/python_keyring/keyring_pass.cfg` (in Docker: `/root/.local/share/python_keyring/keyring_pass.cfg` in the container). The password in that file is not encrypted.
