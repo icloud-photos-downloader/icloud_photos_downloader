@@ -7,6 +7,18 @@ import typing
 import piexif
 from piexif._exceptions import InvalidImageDataError
 
+# What piexif raises on a damaged EXIF block: struct.error when it is cut short
+# (hMatoba/Piexif#129), TypeError when a value has the wrong type. piexif.dump also raises
+# IndexError on a rational without values and UnboundLocalError on one stored as a float
+EXIF_ERRORS = (
+    ValueError,
+    InvalidImageDataError,
+    struct.error,
+    TypeError,
+    IndexError,
+    UnboundLocalError,
+)
+
 # Writing the three date tags adds about 70-200 bytes to a JPEG; anything larger is not ours
 MAX_DATE_TAGS_SIZE = 1024
 
@@ -30,11 +42,10 @@ def has_own_exif_date(
 
 def get_photo_exif(logger: logging.Logger, path: str) -> str | None:
     """Get EXIF date for a photo, return nothing if there is an error"""
-    # piexif raises struct.error on a truncated or malformed EXIF block (hMatoba/Piexif#129)
     try:
         exif_dict: piexif.ExifIFD = piexif.load(path)
         return typing.cast(str | None, exif_dict.get("Exif").get(36867))
-    except (ValueError, InvalidImageDataError, struct.error):
+    except EXIF_ERRORS:
         logger.debug("Error fetching EXIF data for %s", path)
         return None
 
@@ -50,6 +61,6 @@ def set_photo_exif(logger: logging.Logger, path: str, date: str) -> None:
         exif_dict.get("Exif")[36868] = date
         exif_bytes = piexif.dump(exif_dict)
         piexif.insert(exif_bytes, path)
-    except (ValueError, InvalidImageDataError, struct.error):
+    except EXIF_ERRORS:
         logger.debug("Error setting EXIF data for %s", path)
         return

@@ -6,6 +6,7 @@
 - feat: `--login-confirmation webui` asks for confirmation in the Web UI before signing in to iCloud, so MFA requests only arrive when expected
 - fix: when a run fails, for example because Apple refuses the sign-in, the web UI and `--webui-api` now say why; they kept showing the result of the run before
 - fix: when a run with `--only-print-filenames` failed, it ended with exit code 1 without saying why; the last errors now go to stderr, and stdout still only has the file names
+- fix: `--set-exif-datetime` stopped the whole run when a downloaded JPEG had an EXIF value of the wrong type or without content (`TypeError`, `IndexError` or `UnboundLocalError` from piexif); such files are now skipped for EXIF, like other unreadable EXIF data
 
 ## 1.37.1 (2026-12-29)
 
