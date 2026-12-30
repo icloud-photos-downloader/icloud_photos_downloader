@@ -1,11 +1,16 @@
+import contextlib
 import inspect
+import logging
 import os
+import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
 import pytest
 from freezegun import freeze_time
 
+from icloudpd.base import notificator_builder
+from icloudpd.cli import parse
 from tests.helpers import path_from_project_root, recreate_path, run_cassette
 
 
@@ -185,3 +190,28 @@ class EmailNotificationsTestCase(TestCase):
                 "Please log in to your server and run the script manually to update two-step "
                 "authentication.",
             )
+
+    def test_notification_script_in_the_current_folder(self) -> None:
+        """./notify.sh is parsed to notify.sh, which subprocess would only search in PATH"""
+        _, users = parse(
+            ["-u", "jdoe@gmail.com", "-d", "x", "--notification-script", "./notify.sh"]
+        )
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            contextlib.chdir(folder),
+            patch("subprocess.call") as subprocess_patched,
+        ):
+            open("notify.sh", "w").close()
+            notificator_builder(
+                logging.getLogger("icloudpd"),
+                "jdoe@gmail.com",
+                None,
+                None,
+                "smtp.gmail.com",
+                587,
+                False,
+                None,
+                None,
+                str(users[0].notification_script),
+            )
+            subprocess_patched.assert_called_once_with([os.path.join(os.getcwd(), "notify.sh")])

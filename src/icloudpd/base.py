@@ -841,6 +841,9 @@ def notificator_builder(
     try:
         if notification_script is not None:
             logger.debug("Executing notification script...")
+            # ./notify.sh arrives here as notify.sh, which would only be searched in PATH
+            if os.path.isfile(notification_script):
+                notification_script = os.path.abspath(notification_script)
             subprocess.call([notification_script])
         else:
             pass
