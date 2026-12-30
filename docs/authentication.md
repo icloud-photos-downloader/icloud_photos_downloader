@@ -96,7 +96,9 @@ The [`webui`](mfa-provider-parameter) MFA provider does not support security key
 
 Accounts with Advanced Data Protection (ADP) can be used with the [`--adp-web-access`](adp-web-access-parameter) parameter. It replays the consent sequence that icloud.com performs before showing photos, so it requires `Settings > [your name] > iCloud > Access iCloud Data on the Web` to be enabled on the Apple device.
 
-The first run sends an approval notification to your Apple devices and waits up to two minutes for it to be accepted. Once approved, later runs (including from other machines or cookie directories) do not ask again.
+`icloudpd` sends an approval notification to your Apple devices and waits up to two minutes for it to be accepted. While the approval is valid, later runs (including from other machines or cookie directories) do not ask again.
+
+Apple only gives temporary access: [its security guide](https://support.apple.com/guide/security/advanced-data-protection-for-icloud-sec973254c5f/web) says the web sign-in has to be authorized on a trusted device each time, and mentions one hour. In [#1600](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1600), a run two hours after the approval asked again. So expect to approve most runs of [`--watch-with-interval`](watch-with-interval-parameter) or a scheduled job; without approval, the run fails with "Timed out waiting for the iCloud web access approval". Unattended runs with ADP are not possible at the moment.
 
 Without the parameter, an ADP account fails with `ACCESS_DENIED`.
 

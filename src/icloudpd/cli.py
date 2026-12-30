@@ -79,7 +79,7 @@ def add_options_for_user(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         "--adp-web-access",
         action="store_true",
         help="Request iCloud web access consent for accounts with Advanced Data Protection (ADP). "
-        "Requires approving a notification on an Apple device the first time.",
+        "Requires approving a notification on an Apple device, again each time Apple ends the approval.",
     )
     cloned.add_argument(
         "--cookie-directory",
