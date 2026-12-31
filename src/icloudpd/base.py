@@ -495,6 +495,7 @@ def _run_pass(
     """One pass over all users, flagged as running for the status API (also during sign-in and listing)."""
     progress = shared_status_exchange.get_progress()
     progress.waiting = 0  # the wait of the previous interval is over
+    progress.cancel = False  # pressed after the previous pass had ended: not meant for this one
     progress.running = True
     try:
         return _process_all_users_once(global_config, user_configs, logger, shared_status_exchange)
