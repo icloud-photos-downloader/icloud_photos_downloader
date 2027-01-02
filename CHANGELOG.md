@@ -10,6 +10,7 @@
 - fix: `--notification-script ./notify.sh` runs the script in the current folder on Linux and macOS; it used to be searched only in `PATH`, so the notification failed with "No such file or directory"
 - docs: `--adp-web-access` doesn't ask for approval only the first time: Apple ends the approval after a while, so unattended runs with Advanced Data Protection are not possible at the moment [#1600](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1600)
 - fix: pressing Cancel in the web UI just after a run ended no longer cancels the next run of `--watch-with-interval`
+- fix: during a run with `--until-found` the web UI shows the number of photos checked and the Cancel button, instead of the last message of the previous run
 
 ## 1.37.1 (2026-12-29)
 

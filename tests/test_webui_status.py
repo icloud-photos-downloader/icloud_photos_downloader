@@ -51,3 +51,23 @@ class WebUIStatusTestCase(TestCase):
             ),
             {"username": "u", "password_providers": ["parameter"]},
         )
+
+    def test_progress_without_a_photo_count(self) -> None:
+        """With --until-found there is no count, but the run goes on and can be cancelled"""
+        status_exchange = StatusExchange()
+        client = create_app(logging.getLogger("test"), status_exchange).test_client()
+
+        def page() -> str:
+            return client.get("/status").get_data(as_text=True)
+
+        self.assertNotIn("Last Message", page())  # nothing has run yet
+
+        progress = status_exchange.get_progress()
+        progress.photos_last_message = "All photos and videos have been downloaded"
+        self.assertIn(progress.photos_last_message, page())
+        self.assertNotIn("/cancel", page())
+
+        progress.photos_counter = 3  # the next run
+        self.assertNotIn(progress.photos_last_message, page())
+        self.assertIn("Photos checked", page())
+        self.assertIn("/cancel", page())
