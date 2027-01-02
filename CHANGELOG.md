@@ -37,6 +37,7 @@
 - fix: with `--log-level error`, a run that ends because iCloud can't be reached or refuses the request, or because of a wrong two-factor code, now logs the reason; it used to end with exit code 1 and no message
 - fix: when `--auto-delete` is skipped because the Recently Deleted listing doesn't match iCloud's count, the warning now says which check failed and with which numbers (counted and listed items, a count that changed while listing, or repeated items) [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
 - chore: with `--log-level debug`, a listing that ends early now logs what iCloud returned on the page where it stopped (record types) and whether asking again found an asset or failed [#1562](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1562)
+- feature: a `--delete-list` line `path:FILE` deletes the asset that the `--auto-delete` record in `--directory` has for that local file, without matching name, size or date; files the record can't vouch for (not recorded, missing or changed since) are reported and skipped [#1556](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1556)
 
 ## 1.36.2 (2026-12-12)
 
