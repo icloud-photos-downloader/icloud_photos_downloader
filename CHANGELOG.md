@@ -11,6 +11,7 @@
 - docs: `--adp-web-access` doesn't ask for approval only the first time: Apple ends the approval after a while, so unattended runs with Advanced Data Protection are not possible at the moment [#1600](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1600)
 - fix: pressing Cancel in the web UI just after a run ended no longer cancels the next run of `--watch-with-interval`
 - fix: during a run with `--until-found` the web UI shows the number of photos checked and the Cancel button, instead of the last message of the previous run
+- fix: without a terminal (cron, a detached container), a sign-in that needs the password or a code in the console ends with an error that says what to do, instead of an `EOFError` traceback. With `--watch-with-interval`, a missing password no longer ends the program: it tries again at the next interval. A missing code still ends it
 
 ## 1.37.1 (2026-12-29)
 

@@ -3,8 +3,9 @@
 import logging
 import sys
 import time
+from contextlib import contextmanager
 from functools import partial
-from typing import Any, Callable, Dict, List, Mapping, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Tuple
 
 from icloudpd.login_confirmation import LoginConfirmation
 from icloudpd.mfa_provider import MFAProvider
@@ -33,6 +34,21 @@ def prompt_int_range(message: str, default: str, min_val: int, max_val: int) -> 
 def prompt_string(message: str) -> str:
     """Prompt user for string input"""
     return input(f"{message}: ")
+
+
+@contextmanager
+def exit_without_input(logger: logging.Logger) -> Iterator[None]:
+    """Without a terminal, e.g. in cron or a detached container, a prompt can't be answered"""
+    try:
+        yield
+    except EOFError:
+        echo("")  # the prompt left the line open
+        logger.error(
+            "No code was entered: there is no terminal, or its input was closed. Run icloudpd with "
+            "--auth-only and the same --cookie-directory in a terminal to sign in again. Two-factor "
+            "codes can also be entered in the web UI (--mfa-provider webui)"
+        )
+        sys.exit(1)
 
 
 # Pure validation functions for 2FA input
@@ -142,13 +158,15 @@ def authenticator(
         if mfa_provider == MFAProvider.WEBUI:
             request_2fa_web(icloud, logger, status_exchange)
         else:
-            request_2fa(icloud, logger, mfa_auto_push)
+            with exit_without_input(logger):
+                request_2fa(icloud, logger, mfa_auto_push)
 
     elif icloud.requires_2sa:
         logger.info("Two-step authentication is required (2sa)")
         # The code is only asked for in the terminal, also with --mfa-provider webui
         notificator(webui=False)
-        request_2sa(icloud, logger)
+        with exit_without_input(logger):
+            request_2sa(icloud, logger)
 
     if adp_web_access:
         icloud.request_pcs_consent("photos")

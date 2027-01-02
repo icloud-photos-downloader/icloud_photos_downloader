@@ -151,7 +151,11 @@ def lp_filename_original(filename: str) -> str:
 
 
 def ask_password_in_console(_user: str) -> str | None:
-    return getpass.getpass(f"iCloud Password for {_user}:")
+    try:
+        return getpass.getpass(f"iCloud Password for {_user}:")
+    except EOFError:  # there is no terminal, e.g. in cron or a detached container
+        print(file=sys.stderr)
+        return None
 
 
 def get_password_from_webui(
