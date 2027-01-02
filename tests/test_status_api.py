@@ -103,6 +103,23 @@ class StatusApiTestCase(FreshActivityLogTestCase):
         self.assertEqual(seen, [(True, 0)])
         self.assertFalse(exchange.get_progress().running)
 
+    def test_a_late_cancel_does_not_cancel_the_next_pass(self) -> None:
+        # the page shows the Cancel button for up to 5 seconds after a pass ended
+        exchange, client = make_client(api=True)
+        client.post("/cancel")
+        seen: list[bool] = []
+
+        def fake_pass(*args: Any) -> int:
+            seen.append(exchange.get_progress().cancel)
+            client.post("/cancel")
+            seen.append(exchange.get_progress().cancel)
+            return 0
+
+        global_config, user_configs = parse(["-d", "/x", "-u", "a@b.c"])
+        with mock.patch("icloudpd.base._process_all_users_once", fake_pass):
+            _run_pass(global_config, user_configs, logging.getLogger("test"), exchange)
+        self.assertEqual(seen, [False, True])
+
     def test_waiting_reports_the_time_to_the_next_run(self) -> None:
         exchange, client = make_client(api=True)
         exchange.get_progress().waiting = 3600
